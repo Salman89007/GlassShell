@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "glass-daemon"
+version = "0.1.0"
+dependencies = [
+ "glass-core",
+ "glass-dwm",
+]
+
+[[package]]
 name = "glass-dwm"
 version = "0.1.0"
 dependencies = [

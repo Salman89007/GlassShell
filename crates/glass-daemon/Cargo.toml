@@ -1,0 +1,9 @@
+[package]
+name = "glass-daemon"
+version = "0.1.0"
+edition = "2021"
+description = "GlassShell background daemon and Restore-First CLI"
+
+[dependencies]
+glass-core = { path = "../glass-core" }
+glass-dwm = { path = "../glass-dwm" }
