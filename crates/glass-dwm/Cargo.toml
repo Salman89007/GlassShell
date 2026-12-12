@@ -1,0 +1,20 @@
+[package]
+name = "glass-dwm"
+version = "0.1.0"
+edition = "2021"
+description = "Safe-First Windows 11 DWM snapshot, restore, and theme engine for GlassShell"
+
+[dependencies]
+glass-core = { path = "../glass-core" }
+# windows-rs provides direct, zero-overhead Win32 and DWM bindings.
+# We enable only the exact Win32 modules needed to keep compile times small.
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }
