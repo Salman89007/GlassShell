@@ -11,7 +11,9 @@ use std::ffi::c_void;
 
 use glass_core::safety::LockInfo;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, BOOL, FILETIME, HANDLE, HWND, LPARAM, STILL_ACTIVE};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, FILETIME, HANDLE, HWND, LPARAM, RECT, STILL_ACTIVE,
+};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess,
@@ -19,8 +21,8 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, ShowWindow,
-    SW_SHOW,
+    EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    IsWindowVisible, ShowWindow, GWL_EXSTYLE, SW_SHOW, WS_EX_TOOLWINDOW,
 };
 
 /// RAII wrapper around a Win32 `HANDLE` that closes it on `Drop`.
@@ -199,6 +201,26 @@ pub fn is_elevated_window(pid: u32) -> bool {
 pub fn is_window_visible(hwnd: isize) -> bool {
     let raw = HWND(hwnd as *mut c_void);
     unsafe { IsWindowVisible(raw).as_bool() }
+}
+
+/// Returns `true` if `hwnd` is visible, non-zero size, and not a `WS_EX_TOOLWINDOW`
+/// floating helper window.
+pub fn is_styleable_window(hwnd: isize) -> bool {
+    let raw = HWND(hwnd as *mut c_void);
+    unsafe {
+        if !IsWindow(raw).as_bool() || !IsWindowVisible(raw).as_bool() {
+            return false;
+        }
+        let ex_style = GetWindowLongW(raw, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(raw, &mut rect).is_err() {
+            return false;
+        }
+        (rect.right - rect.left) > 0 && (rect.bottom - rect.top) > 0
+    }
 }
 
 /// Calls `ShowWindow(SW_SHOW)` on `hwnd` **only if** it is currently hidden.
