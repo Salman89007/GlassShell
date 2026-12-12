@@ -1,31 +1,43 @@
-//! `glass-daemon`: Restore-First CLI (Task 4) and later native Win32 tray daemon (Task 6).
+//! `glass-daemon`: Safe-First Windows 11 Liquid Glass tray daemon & recovery CLI.
 //!
-//! Task 4 design rules:
+//! Design rules:
 //! - `--restore` works even if another daemon instance is running or `running.lock` is stale
 //!   (never blocked by the single-instance lock check).
 //! - `--snapshot-only` and `--restore` apply ZERO visual effects.
 //! - Unknown flags print a short usage message and exit with a non-zero code.
+//! - `--test-panic` exists ONLY under `#[cfg(debug_assertions)]` (stripped from release builds).
+
+mod tray;
 
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use glass_core::config::{atomic_write_json, load_json_or_default, Config, DataPaths};
 use glass_core::logger::Logger;
+use glass_core::safety::{evaluate_startup, StartupDecision};
 use glass_core::snapshot::SnapshotFile;
 use glass_dwm::restore::{restore_all, snapshot_all_windows};
-use glass_dwm::win32::lookup_glass_daemon_start_time;
+use glass_dwm::theme::{apply_theme_all, verify_restored_matches_snapshot};
+use glass_dwm::win32::{current_process_lock_info, lookup_glass_daemon_start_time};
+use windows::Win32::Foundation::BOOL;
+use windows::Win32::System::Console::SetConsoleCtrlHandler;
 
 /// Default log rotation threshold: 1 MiB.
 const LOG_MAX_BYTES: u64 = 1024 * 1024;
 
-/// Supported Task 4 Restore-First CLI commands.
+/// Supported CLI commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CliCommand {
+    RunDaemon,
     SnapshotOnly,
     Restore,
+    VerifyRestore,
     Status,
     Help,
+    #[cfg(debug_assertions)]
+    TestPanic,
 }
 
 /// Parsed command-line options.
@@ -36,10 +48,11 @@ struct CliArgs {
 }
 
 fn usage() -> &'static str {
-    "Usage: glass-daemon [--snapshot-only | --restore | --status | --help] [--data-dir <path>]"
+    "Usage: glass-daemon [--snapshot-only | --restore | --verify-restore | --status | --help] [--data-dir <path>]"
 }
 
 /// Parses CLI arguments (excluding argv[0]).
+/// With no command flag, defaults to `CliCommand::RunDaemon`.
 /// Returns `Err(message)` on unknown flags or missing flag values.
 fn parse_args<I, S>(args: I) -> Result<CliArgs, String>
 where
@@ -55,8 +68,11 @@ where
         match arg {
             "--snapshot-only" => command = Some(CliCommand::SnapshotOnly),
             "--restore" => command = Some(CliCommand::Restore),
+            "--verify-restore" => command = Some(CliCommand::VerifyRestore),
             "--status" => command = Some(CliCommand::Status),
             "--help" | "-h" => command = Some(CliCommand::Help),
+            #[cfg(debug_assertions)]
+            "--test-panic" => command = Some(CliCommand::TestPanic),
             "--data-dir" => {
                 let value = iter
                     .next()
@@ -73,9 +89,16 @@ where
     }
 
     Ok(CliArgs {
-        command: command.unwrap_or(CliCommand::Help),
+        command: command.unwrap_or(CliCommand::RunDaemon),
         data_dir,
     })
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Extracts `"pid": <u32>` from `running.lock` JSON text without extra dependencies.
@@ -87,6 +110,24 @@ fn extract_lock_pid(lock_json: &str) -> Option<u32> {
         .take_while(|c| c.is_ascii_digit())
         .collect();
     digits.parse::<u32>().ok()
+}
+
+/// Installs an in-process panic hook that runs `restore_all()` synchronously on panic.
+fn install_panic_restore_hook(paths: DataPaths) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(logger) = Logger::new(paths.log_file.clone(), LOG_MAX_BYTES) {
+            logger.warn(&format!("PANIC caught — running emergency restore_all(): {info}"));
+            let snapshot: SnapshotFile = load_json_or_default(&paths.snapshot_file, &logger);
+            let _ = restore_all(&snapshot, &logger);
+        }
+        prev(info);
+    }));
+}
+
+unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> BOOL {
+    tray::request_tray_shutdown();
+    BOOL(1)
 }
 
 fn run_snapshot_only(paths: &DataPaths, logger: &Logger) -> ExitCode {
@@ -128,6 +169,21 @@ fn run_restore(paths: &DataPaths, logger: &Logger) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_verify_restore(paths: &DataPaths, logger: &Logger) -> ExitCode {
+    let snapshot: SnapshotFile = load_json_or_default(&paths.snapshot_file, logger);
+    let report = verify_restored_matches_snapshot(&snapshot, logger);
+
+    println!(
+        "Verify restore: matched={}, mismatched={}, skipped_closed={}, skipped_mismatch={}",
+        report.matched, report.mismatched, report.skipped_closed, report.skipped_mismatch
+    );
+    if report.mismatched == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn run_status(paths: &DataPaths, logger: &Logger) -> ExitCode {
     let snapshot: SnapshotFile = load_json_or_default(&paths.snapshot_file, logger);
     let lock_status = match fs::read_to_string(&paths.running_lock_file) {
@@ -146,6 +202,72 @@ fn run_status(paths: &DataPaths, logger: &Logger) -> ExitCode {
     println!("snapshot_windows: {}", snapshot.windows.len());
     println!("crash_state_exists: {}", paths.crash_state_file.exists());
     ExitCode::SUCCESS
+}
+
+fn run_daemon(paths: DataPaths, logger: Logger) -> ExitCode {
+    let lock_info = current_process_lock_info();
+    let decision = match evaluate_startup(
+        &paths,
+        lock_info,
+        now_epoch_secs(),
+        lookup_glass_daemon_start_time,
+        &logger,
+    ) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("Startup safety check failed: {err}");
+            logger.warn(&format!("Startup safety check failed: {err}"));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let _lock_guard = match decision {
+        StartupDecision::AlreadyRunning { pid } => {
+            println!("glass-daemon is already running (pid={pid}); exiting.");
+            return ExitCode::SUCCESS;
+        }
+        StartupDecision::SafeModeTripped { recent_crashes } => {
+            eprintln!(
+                "Safe mode tripped ({recent_crashes} unclean exits within 60s). Restoring windows and exiting."
+            );
+            let snapshot: SnapshotFile = load_json_or_default(&paths.snapshot_file, &logger);
+            let _ = restore_all(&snapshot, &logger);
+            return ExitCode::SUCCESS;
+        }
+        StartupDecision::Proceed(guard) => guard,
+    };
+
+    // Install in-process safety nets BEFORE touching any window.
+    install_panic_restore_hook(paths.clone());
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), true);
+    }
+
+    let config = Config::default();
+    let mut snapshot: SnapshotFile = load_json_or_default(&paths.snapshot_file, &logger);
+    let _ = apply_theme_all(&config, &mut snapshot, &logger);
+    if let Err(err) = atomic_write_json(&paths.snapshot_file, &snapshot) {
+        logger.warn(&format!("Failed to persist snapshot after apply: {err}"));
+    }
+
+    if let Err(err) = tray::run_tray_loop(paths, logger, config, snapshot) {
+        eprintln!("Tray loop exited with error: {err}");
+        return ExitCode::FAILURE;
+    }
+
+    // `_lock_guard` drops here, removing `running.lock` on clean exit.
+    ExitCode::SUCCESS
+}
+
+#[cfg(debug_assertions)]
+fn run_test_panic(paths: DataPaths, logger: Logger) -> ExitCode {
+    install_panic_restore_hook(paths.clone());
+    let config = Config::default();
+    let mut snapshot: SnapshotFile = load_json_or_default(&paths.snapshot_file, &logger);
+    let _ = apply_theme_all(&config, &mut snapshot, &logger);
+    let _ = atomic_write_json(&paths.snapshot_file, &snapshot);
+
+    panic!("controlled --test-panic triggered to verify panic-restore safety hook");
 }
 
 fn main() -> ExitCode {
@@ -173,9 +295,13 @@ fn main() -> ExitCode {
     };
 
     match args.command {
+        CliCommand::RunDaemon => run_daemon(paths, logger),
         CliCommand::SnapshotOnly => run_snapshot_only(&paths, &logger),
         CliCommand::Restore => run_restore(&paths, &logger),
+        CliCommand::VerifyRestore => run_verify_restore(&paths, &logger),
         CliCommand::Status => run_status(&paths, &logger),
+        #[cfg(debug_assertions)]
+        CliCommand::TestPanic => run_test_panic(paths, logger),
         CliCommand::Help => ExitCode::SUCCESS,
     }
 }
@@ -183,6 +309,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_no_args_defaults_to_run_daemon() {
+        let parsed = parse_args(Vec::<&str>::new()).expect("valid args");
+        assert_eq!(parsed.command, CliCommand::RunDaemon);
+        assert_eq!(parsed.data_dir, PathBuf::from("./data"));
+    }
 
     #[test]
     fn test_parse_snapshot_only_with_data_dir() {
@@ -200,9 +333,22 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_verify_restore() {
+        let parsed = parse_args(["--verify-restore"]).expect("valid args");
+        assert_eq!(parsed.command, CliCommand::VerifyRestore);
+    }
+
+    #[test]
     fn test_parse_status() {
         let parsed = parse_args(["--status"]).expect("valid args");
         assert_eq!(parsed.command, CliCommand::Status);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_parse_test_panic_enabled_in_debug() {
+        let parsed = parse_args(["--test-panic"]).expect("debug build accepts --test-panic");
+        assert_eq!(parsed.command, CliCommand::TestPanic);
     }
 
     #[test]
