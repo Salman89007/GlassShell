@@ -1,0 +1,10 @@
+[package]
+name = "glass-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core config, atomic JSON storage, logging, snapshot, and crash-safety primitives for GlassShell"
+
+[dependencies]
+# serde + serde_json handle JSON serialization via #[derive(Serialize, Deserialize)].
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,0 +1,7 @@
+# GlassShell Cargo workspace root.
+# Crates are added only when their phase begins (no empty placeholder crates).
+[workspace]
+resolver = "2"
+members = [
+    "crates/glass-core",
+]
