@@ -7,20 +7,28 @@
 //!   (`MotionPreset::Morph`) + `PopupGlass` + `rf_win::dock::hit::set_region`, so clicks
 //!   outside the pill pass straight through to windows underneath and the OS window never
 //!   resizes mid-spring.
-//! - Idle CPU/GPU = 0: frames run only while the spring is moving (`!at_rest`), and at
-//!   most ONE background timer is scheduled to `IslandModel::tick()`'s next deadline.
+//! - Idle CPU/GPU = 0: frames run only while the spring is moving (`!at_rest`), the Core
+//!   Audio peak meter runs ONLY while music plays, and at most ONE background timer is
+//!   scheduled to `IslandModel::tick()`'s next deadline.
 //! - Respects Windows' "Animation effects" setting via `gs_anim::MotionPolicy`.
 //! - Automatically hides when the primary monitor enters fullscreen.
 
+mod meter;
+mod sources;
 mod view;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::*;
 use gs_anim::{Animator, MotionPolicy, MotionPreset, RectAnimator};
-use gs_island::{IslandModel, IslandView, PillSize, max_frame_size};
+use gs_island::{
+    BatteryState, BluetoothState, IslandModel, IslandView, MediaState, NotificationState,
+    PillSize, VolumeState, WeatherState, max_frame_size,
+};
 use rf_win::dock::layout::Rect;
 use rf_win::dock::panel as geo;
+use rf_win::sysstatus::media::{Artwork, Transport};
 
 use super::super::backdrop;
 use super::super::host::{self, Kind, MonId};
@@ -41,6 +49,13 @@ pub enum IslandEvent {
     ResumeTimer,
     AddTimerMs(u64),
     CancelTimer,
+    Media(Option<MediaState>),
+    AudioLevel(f32),
+    Weather(Option<WeatherState>),
+    Volume(VolumeState),
+    Battery(BatteryState),
+    Bluetooth(BluetoothState),
+    Notification(NotificationState),
     Tick,
 }
 
@@ -54,8 +69,10 @@ struct TopIsland {
     hidden_for_fullscreen: bool,
     frame: Rect,
     scale: f32,
+    wave_phase: u32,
     timer: Option<Task<()>>,
     _fs_watch: Option<Task<()>>,
+    sources: Option<sources::Sources>,
 }
 
 impl Global for TopIsland {}
@@ -154,9 +171,17 @@ fn start(cx: &mut App) {
         hidden_for_fullscreen: false,
         frame,
         scale,
+        wave_phase: 0,
         timer: None,
         _fs_watch: Some(fs_watch),
+        sources: None,
     });
+
+    // Start live SMTC, weather, audio, battery, Bluetooth, and toast subscriptions.
+    let started_sources = sources::start(cx);
+    if let Some(i) = island_mut(cx) {
+        i.sources = Some(started_sources);
+    }
 
     log::info!("glassshell: top-center Dynamic Island started");
     refresh(cx);
@@ -193,6 +218,22 @@ fn check_fullscreen(cx: &mut App) {
     refresh(cx);
 }
 
+/// Sends SMTC transport command (Previous / PlayPause / Next) to the active media session.
+pub(crate) fn send_transport(t: Transport, cx: &App) {
+    if let Some(src) = cx.try_global::<TopIsland>().and_then(|i| i.sources.as_ref()) {
+        src.transport(t);
+    }
+}
+
+/// Latest decoded album artwork for the playing track (cached as `RenderImage` by `view.rs`).
+pub(crate) fn current_artwork() -> Option<Arc<Artwork>> {
+    sources::current_artwork()
+}
+
+pub(crate) fn wave_phase(cx: &App) -> u32 {
+    cx.try_global::<TopIsland>().map_or(0, |i| i.wave_phase)
+}
+
 /// Applies an event to the Island model and updates the spring/window.
 pub(crate) fn apply(event: IslandEvent, cx: &mut App) {
     let now = backdrop::now_ms();
@@ -213,6 +254,20 @@ pub(crate) fn apply(event: IslandEvent, cx: &mut App) {
             i.model.cancel_timer();
             i.model.collapse(now);
         }
+        IslandEvent::Media(m) => i.model.set_media(m, now),
+        IslandEvent::AudioLevel(lvl) => {
+            // Fast path: audio peak updates only repaint the waveform bars; no layout/spring reset.
+            i.model.set_media_audio_level(lvl);
+            i.wave_phase = i.wave_phase.wrapping_add(1);
+            let win = i.window;
+            let _ = win.update(cx, |_, _, cx| cx.notify());
+            return;
+        }
+        IslandEvent::Weather(w) => i.model.set_weather(w),
+        IslandEvent::Volume(v) => i.model.push_volume(v, now),
+        IslandEvent::Battery(b) => i.model.push_battery(b, now),
+        IslandEvent::Bluetooth(bt) => i.model.push_bluetooth(bt, now),
+        IslandEvent::Notification(n) => i.model.push_notification(n, now),
         IslandEvent::Tick => {}
     }
     refresh(cx);

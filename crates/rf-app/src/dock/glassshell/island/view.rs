@@ -7,13 +7,18 @@
 //! Frame pacing: calls `window.request_animation_frame()` ONLY while `moving == true`.
 //! Once `gs_anim::RectAnimator` reaches rest, zero redraw frames are requested.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gs_island::{IslandContent, IslandForm, TimerState, format_mm_ss};
+use gs_island::{IslandContent, IslandForm, MediaState, NotificationState, TimerState, format_mm_ss};
+use rf_win::sysstatus::media::Transport;
 
 use super::super::super::panel_parts::Look;
 use super::IslandEvent;
+use super::meter::waveform_bars;
 use crate::glass_watch::{self, PopupGlass};
 
 pub struct TopIslandView {
@@ -25,6 +30,8 @@ pub struct TopIslandView {
     _activation: Option<Subscription>,
     /// Last `(shape, radius)` sent to HyperGlass + Win32 region (device px).
     sent: Option<([f32; 4], f32)>,
+    /// Cached album artwork `RenderImage` keyed by `Artwork::id` (decoded once per track).
+    cover: Option<(u64, Arc<RenderImage>)>,
 }
 
 impl TopIslandView {
@@ -43,6 +50,7 @@ impl TopIslandView {
             focus: cx.focus_handle(),
             _activation: Some(activation),
             sent: None,
+            cover: None,
         }
     }
 
@@ -74,6 +82,15 @@ impl TopIslandView {
         self._watch = None;
         self.sent = None;
         cx.notify();
+    }
+
+    fn resolve_cover(&mut self) -> Option<Arc<RenderImage>> {
+        let art = super::current_artwork()?;
+        if self.cover.as_ref().map(|c| c.0) != Some(art.id) {
+            self.cover = super::super::super::control_centre::art_image(&art)
+                .map(|img| (art.id, img));
+        }
+        self.cover.as_ref().map(|c| c.1.clone())
     }
 
     /// Updates HyperGlass shape and click-through region only when the pill actually moved.
@@ -183,10 +200,16 @@ impl Render for TopIslandView {
         let Some(view) = super::current_view(cx) else {
             return div().size_full().into_any_element();
         };
+        let cover = matches!(view.content, IslandContent::Media(_))
+            .then(|| self.resolve_cover())
+            .flatten();
+        let phase = super::wave_phase(cx);
 
         let body = match view.form {
-            IslandForm::Expanded => render_expanded(&view.content, ink, cx),
-            IslandForm::Idle | IslandForm::Compact => render_compact(&view.content, ink),
+            IslandForm::Expanded => render_expanded(&view.content, cover, phase, ink, cx),
+            IslandForm::Idle | IslandForm::Compact => {
+                render_compact(&view.content, cover, phase, ink)
+            }
         };
 
         div()
@@ -248,7 +271,29 @@ impl Render for TopIslandView {
     }
 }
 
-fn render_compact(content: &IslandContent, ink: Ink) -> AnyElement {
+/// Five vertical bars driven by the real Core Audio output peak level.
+fn render_waveform(level: f32, playing: bool, phase: u32, max_h: f32, ink: Ink) -> AnyElement {
+    let bars = waveform_bars(level, playing, phase);
+    let mut row = h_flex().gap(px(2.)).items_center().h(px(max_h));
+    for h_norm in bars {
+        let bar_h = (h_norm * max_h).max(3.0);
+        row = row.child(
+            div()
+                .w(px(2.5))
+                .h(px(bar_h))
+                .rounded_full()
+                .bg(if playing { ink.accent } else { ink.quiet }),
+        );
+    }
+    row.into_any_element()
+}
+
+fn render_compact(
+    content: &IslandContent,
+    cover: Option<Arc<RenderImage>>,
+    phase: u32,
+    ink: Ink,
+) -> AnyElement {
     match content {
         IslandContent::Idle => h_flex()
             .size_full()
@@ -286,25 +331,42 @@ fn render_compact(content: &IslandContent, ink: Ink) -> AnyElement {
             )
             .into_any_element(),
         IslandContent::Timer(t) => render_timer_compact(t, ink),
-        IslandContent::Media(m) => h_flex()
-            .size_full()
-            .px(px(12.))
-            .gap(px(8.))
-            .items_center()
-            .child(
-                Icon::new(L::Music)
-                    .size(px(14.))
-                    .text_color(ink.accent),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(m.title.clone()),
-            )
-            .into_any_element(),
+        IslandContent::Media(m) => {
+            let art_el = match cover {
+                Some(img) => gpui_kit::img(img)
+                    .size(px(24.))
+                    .flex_shrink_0()
+                    .rounded(px(6.))
+                    .into_any_element(),
+                None => div()
+                    .size(px(24.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(ink.accent.opacity(0.22))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(L::Music).size(px(13.)).text_color(ink.accent))
+                    .into_any_element(),
+            };
+            h_flex()
+                .size_full()
+                .px(px(8.))
+                .pr(px(12.))
+                .gap(px(8.))
+                .items_center()
+                .child(art_el)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(m.title.clone()),
+                )
+                .child(render_waveform(m.audio_level, m.playing, phase, 16.0, ink))
+                .into_any_element()
+        }
         IslandContent::Volume(v) => h_flex()
             .size_full()
             .px(px(12.))
@@ -326,7 +388,11 @@ fn render_compact(content: &IslandContent, ink: Ink) -> AnyElement {
                             .h_full()
                             .rounded_full()
                             .bg(ink.accent)
-                            .w(relative(if v.muted { 0.0 } else { v.level.clamp(0.0, 1.0) })),
+                            .w(relative(if v.muted {
+                                0.0
+                            } else {
+                                v.level.clamp(0.0, 1.0)
+                            })),
                     ),
             )
             .child(
@@ -334,7 +400,10 @@ fn render_compact(content: &IslandContent, ink: Ink) -> AnyElement {
                     .w(px(34.))
                     .text_right()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{}%", (v.level.clamp(0.0, 1.0) * 100.0).round() as i32)),
+                    .child(format!(
+                        "{}%",
+                        (v.level.clamp(0.0, 1.0) * 100.0).round() as i32
+                    )),
             )
             .into_any_element(),
         IslandContent::Battery(b) => h_flex()
@@ -361,7 +430,13 @@ fn render_compact(content: &IslandContent, ink: Ink) -> AnyElement {
                 div()
                     .text_size(px(11.))
                     .text_color(ink.quiet)
-                    .child(if b.plugged { "Charging" } else { "Battery" }),
+                    .child(if b.plugged {
+                        "Charging"
+                    } else if b.low {
+                        "Low Battery"
+                    } else {
+                        "Battery"
+                    }),
             )
             .into_any_element(),
         IslandContent::Bluetooth(bt) => h_flex()
@@ -436,11 +511,15 @@ fn render_timer_compact(t: &TimerState, ink: Ink) -> AnyElement {
 
 fn render_expanded(
     content: &IslandContent,
+    cover: Option<Arc<RenderImage>>,
+    phase: u32,
     ink: Ink,
     cx: &mut Context<TopIslandView>,
 ) -> AnyElement {
     match content {
+        IslandContent::Media(m) => render_media_expanded(m, cover, phase, ink, cx),
         IslandContent::Timer(t) => render_timer_expanded(t, ink, cx),
+        IslandContent::Notification(n) => render_notification_expanded(n, ink),
         IslandContent::Idle | IslandContent::Weather(_) => render_quick_panel(content, ink, cx),
         other => v_flex()
             .size_full()
@@ -448,9 +527,164 @@ fn render_expanded(
             .items_center()
             .justify_center()
             .gap(px(8.))
-            .child(render_compact(other, ink))
+            .child(render_compact(other, None, phase, ink))
             .into_any_element(),
     }
+}
+
+fn render_media_expanded(
+    m: &MediaState,
+    cover: Option<Arc<RenderImage>>,
+    phase: u32,
+    ink: Ink,
+    cx: &mut Context<TopIslandView>,
+) -> AnyElement {
+    let art_el = match cover {
+        Some(img) => gpui_kit::img(img)
+            .size(px(48.))
+            .flex_shrink_0()
+            .rounded(px(10.))
+            .into_any_element(),
+        None => div()
+            .size(px(48.))
+            .flex_shrink_0()
+            .rounded(px(10.))
+            .bg(ink.accent.opacity(0.20))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(L::Music).size(px(22.)).text_color(ink.accent))
+            .into_any_element(),
+    };
+
+    let ctrl_btn = |id: &'static str, icon: L, t: Transport, primary: bool, cx: &mut Context<TopIslandView>| {
+        let d = if primary { 38.0 } else { 32.0 };
+        div()
+            .id(id)
+            .size(px(d))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(primary, |b| b.bg(gpui_kit::white()))
+            .when(!primary, |b| b.bg(ink.surface))
+            .hover(move |s| {
+                s.bg(if primary {
+                    gpui_kit::white().opacity(0.85)
+                } else {
+                    ink.accent.opacity(0.28)
+                })
+            })
+            .child(Icon::new(icon).size(px(if primary { 17. } else { 15. })).text_color(
+                if primary {
+                    gpui_kit::black()
+                } else {
+                    ink.text
+                },
+            ))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    super::send_transport(t, cx);
+                }),
+            )
+    };
+
+    let subtitle = if !m.artist.is_empty() && !m.app.is_empty() {
+        format!("{} · {}", m.artist, m.app)
+    } else if !m.artist.is_empty() {
+        m.artist.clone()
+    } else {
+        m.app.clone()
+    };
+
+    v_flex()
+        .size_full()
+        .p(px(16.))
+        .justify_between()
+        .child(
+            h_flex()
+                .gap(px(12.))
+                .items_center()
+                .child(art_el)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(m.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(ink.quiet)
+                                .child(subtitle),
+                        ),
+                )
+                .child(render_waveform(m.audio_level, m.playing, phase, 22.0, ink)),
+        )
+        .child(
+            h_flex()
+                .gap(px(16.))
+                .items_center()
+                .justify_center()
+                .child(ctrl_btn("gs-m-prev", L::SkipBack, Transport::Previous, false, cx))
+                .child(ctrl_btn(
+                    "gs-m-toggle",
+                    if m.playing { L::Pause } else { L::Play },
+                    Transport::PlayPause,
+                    true,
+                    cx,
+                ))
+                .child(ctrl_btn("gs-m-next", L::SkipForward, Transport::Next, false, cx)),
+        )
+        .into_any_element()
+}
+
+fn render_notification_expanded(n: &NotificationState, ink: Ink) -> AnyElement {
+    v_flex()
+        .size_full()
+        .p(px(16.))
+        .gap(px(6.))
+        .justify_center()
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(Icon::new(L::Bell).size(px(13.)).text_color(ink.accent))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ink.quiet)
+                        .child(n.app_name.clone()),
+                ),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(n.title.clone()),
+        )
+        .when(!n.body.is_empty(), |col| {
+            col.child(
+                div()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(ink.quiet)
+                    .child(n.body.clone()),
+            )
+        })
+        .into_any_element()
 }
 
 fn render_quick_panel(
