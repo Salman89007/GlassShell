@@ -64,6 +64,8 @@ mod grow_view;
 mod host;
 // HyperIsland: the middle island grows upwards for short alerts (a setting, off by default)
 pub(crate) mod hyperisland;
+// GlassShell: top-center Dynamic Island & Win12 dock extensions (off by default)
+pub(crate) mod glassshell;
 pub(crate) use host::dock_edge;
 mod hover_preview;
 mod island_menu;
