@@ -9,4 +9,4 @@ pub mod animator;
 pub mod presets;
 
 pub use animator::{Animator, DEFAULT_REST_EPS, RectAnimator};
-pub use presets::{MotionPolicy, MotionPreset, SpringSpec};
+pub use presets::{MAX_SPEED, MIN_SPEED, MotionPolicy, MotionPreset, SpringSpec, clamp_speed};

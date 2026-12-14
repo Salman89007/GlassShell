@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::*;
-use gs_anim::{Animator, MotionPolicy, MotionPreset, RectAnimator};
+use gs_anim::{Animator, MotionPreset, RectAnimator};
 use gs_island::{
     BatteryState, BluetoothState, IslandModel, IslandView, MediaState, NotificationState,
     PillSize, VolumeState, WeatherState, max_frame_size,
@@ -296,7 +296,7 @@ pub(crate) fn pill_now(cx: &App) -> Option<([f32; 4], f32, bool, f32)> {
 
 fn refresh(cx: &mut App) {
     let now = backdrop::now_ms();
-    let policy = MotionPolicy::new(!crate::settings::animations());
+    let policy = super::island_morph_policy();
     let Some((scale, mon_rect)) = primary_monitor_rect(cx) else {
         return;
     };

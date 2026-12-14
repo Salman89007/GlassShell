@@ -445,7 +445,7 @@ pub fn logical(r: Rect, scale: f32) -> (f32, f32, f32, f32) {
 
 /// How long the animation setting allows the magnification to come in and go out.
 pub fn hover_duration(animations: bool) -> u32 {
-    gs_anim::MotionPolicy::new(!animations).magnify_params().0
+    super::glassshell::dock_magnification_policy(animations).magnify_params().0
 }
 
 /// How far the dock's springs swing past their target with "Canlı animasyonlar" on (`spring::Spring::new`'s bounce: about 14 % of

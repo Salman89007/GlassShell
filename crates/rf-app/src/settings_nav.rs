@@ -22,6 +22,7 @@ pub enum Cat {
     Input,
     Search,
     Shell,
+    Animations,
     Look,
     Addons,
     Advanced,
@@ -65,6 +66,7 @@ pub enum Sub {
     DockRight,
     Desktop,
     Integration,
+    Animations,
     LookWindow,
     LookContent,
     LookTypes,
@@ -80,7 +82,7 @@ pub enum Sub {
 }
 
 /// The categories, in the order of the list: icon and name.
-pub const CATS: [(Cat, L, &str); 12] = [
+pub const CATS: [(Cat, L, &str); 13] = [
     (Cat::General, L::Settings, "Genel"),
     (Cat::Appearance, L::Palette, "Görünüm"),
     (Cat::Tabs, L::PanelTop, "Sekmeler"),
@@ -89,6 +91,7 @@ pub const CATS: [(Cat, L, &str); 12] = [
     (Cat::Input, L::Keyboard, "Klavye ve fare"),
     (Cat::Search, L::Search, "Arama"),
     (Cat::Shell, L::PanelBottom, "Dock ve kabuk"),
+    (Cat::Animations, L::WandSparkles, "Animations"),
     (Cat::Look, L::Eye, "DirectLook"),
     (Cat::Addons, L::Package, "Eklentiler"),
     (Cat::Advanced, L::Wrench, "Gelişmiş"),
@@ -124,7 +127,7 @@ const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str,
 }
 
 /// Every sub-page, in the order of its category's cards.
-pub static SUBS: [SubInfo; 47] = [
+pub static SUBS: [SubInfo; 48] = [
     s(Sub::GeneralLanguage, Cat::General, L::Languages, "Dil ve bölge", "Arayüzün dili, tarih ve boyut biçimi", true),
     s(Sub::GeneralStartup, Cat::General, L::Power, "Başlangıç", "Açılışta ne açılır, Windows ile başlatma, arka planda çalışma", true),
     s(Sub::GeneralOps, Cat::General, L::ListChecks, "İşlemler ve bildirimler", "Kopyalama ilerlemesi, bitince bildirim ve ses", true),
@@ -162,6 +165,7 @@ pub static SUBS: [SubInfo; 47] = [
     s(Sub::DockRight, Cat::Shell, L::PanelRight, "Dock: sağ ada", "Tepsi, saat, takvim, bildirimler", true),
     s(Sub::Desktop, Cat::Shell, L::Monitor, "Masaüstü", "rustyfiles masaüstü ve simgeleri", true),
     s(Sub::Integration, Cat::Shell, L::AppWindow, "Windows ile bütünleşme", "Varsayılan dosya yöneticisi, Windows kabuğu, Aç / Kaydet", true),
+    s(Sub::Animations, Cat::Animations, L::WandSparkles, "Animations", "Spring motion, speed multiplier, and GlassShell window effects", true),
     s(Sub::LookWindow, Cat::Look, L::Eye, "Pencere", "DirectLook'u açma, penceresi ve davranışı", true),
     s(Sub::LookContent, Cat::Look, L::FileText, "İçerik", "Resim zemini, videolar, metin", true),
     s(Sub::LookTypes, Cat::Look, L::FileType, "Önizlenecek dosyalar", "Hangi dosyaların önizleneceği", true),
@@ -219,6 +223,7 @@ pub fn from_old(page: Page) -> Place {
         Page::Appearance => Sub::AppearanceTheme,
         Page::Dock => Sub::DockGeneral,
         Page::Desktop => Sub::Desktop,
+        Page::Animations => Sub::Animations,
         Page::Layout => Sub::FilesLayout,
         Page::Files => Sub::FilesView,
         Page::FileTypes => Sub::FileTypes,
@@ -249,6 +254,7 @@ pub fn place_from_arg(name: &str) -> Place {
         "general" => Place::cat(Cat::General),
         "appearance" => Place::cat(Cat::Appearance),
         "dock" => Place::sub(Sub::DockGeneral),
+        "animations" => Place::sub(Sub::Animations),
         "filetypes" => Place::sub(Sub::FileTypes),
         "hypersearch" => Place::sub(Sub::HyperSearch),
         "advanced" => Place::cat(Cat::Advanced),
@@ -272,6 +278,7 @@ pub fn arg_of_cat(cat: Cat) -> &'static str {
         Cat::Input => "input",
         Cat::Search => "search",
         Cat::Shell => "shell",
+        Cat::Animations => "animations",
         Cat::Look => "directlook",
         Cat::Addons => "addons",
         Cat::Advanced => "advanced",
@@ -317,6 +324,7 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::DockRight => "dockright",
         Sub::Desktop => "desktop",
         Sub::Integration => "integration",
+        Sub::Animations => "animations",
         Sub::LookWindow => "window",
         Sub::LookContent => "content",
         Sub::LookTypes => "files",

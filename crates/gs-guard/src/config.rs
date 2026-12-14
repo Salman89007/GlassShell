@@ -58,15 +58,58 @@ impl DataPaths {
     }
 }
 
-/// Phase 1 GlassShell toggles saved in `glassshell.json`.
-/// Every new feature starts `false` (off by default).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Per-feature animation settings stored in `glassshell.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnimationConfig {
+    /// Master animation switch (still overridden when Windows "Animation effects" is OFF).
+    pub enabled: bool,
+    pub dock_magnification: bool,
+    pub launch_bounce: bool,
+    pub island_morph: bool,
+    pub minimize_genie: bool,
+    pub close_animation: bool,
+    /// Speed multiplier in `0.5..=2.0` (`1.0` = normal, `2.0` = twice as fast).
+    pub speed: f32,
+}
+
+impl Default for AnimationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dock_magnification: true,
+            launch_bounce: true,
+            island_morph: true,
+            minimize_genie: false,
+            close_animation: false,
+            speed: 1.0,
+        }
+    }
+}
+
+impl AnimationConfig {
+    pub fn clamped_speed(&self) -> f32 {
+        if self.speed.is_finite() {
+            self.speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// GlassShell toggles saved in `glassshell.json`.
+/// Every new shell surface starts `false` (off by default).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlassConfig {
     /// Top-centre Dynamic Island pill (Phase 1B).
     pub island_enabled: bool,
     /// Floating, rounded Windows 12 Dock preset (Phase 1C).
     pub win12_dock_look: bool,
+    /// Unique merged macOS-style GlassShell dock replacing the Windows taskbar (Phase 2).
+    pub merged_dock_enabled: bool,
+    /// Animation toggles and speed multiplier (Phase 2).
+    pub animations: AnimationConfig,
 }
 
 impl Default for GlassConfig {
@@ -74,6 +117,8 @@ impl Default for GlassConfig {
         Self {
             island_enabled: false,
             win12_dock_look: false,
+            merged_dock_enabled: false,
+            animations: AnimationConfig::default(),
         }
     }
 }
@@ -128,6 +173,11 @@ mod tests {
         let cfg = GlassConfig::default();
         assert!(!cfg.island_enabled);
         assert!(!cfg.win12_dock_look);
+        assert!(!cfg.merged_dock_enabled);
+        assert!(cfg.animations.enabled);
+        assert!(!cfg.animations.minimize_genie);
+        assert!(!cfg.animations.close_animation);
+        assert_eq!(cfg.animations.clamped_speed(), 1.0);
     }
 
     #[test]
@@ -149,6 +199,12 @@ mod tests {
         let cfg = GlassConfig {
             island_enabled: true,
             win12_dock_look: false,
+            merged_dock_enabled: false,
+            animations: AnimationConfig {
+                speed: 1.5,
+                minimize_genie: true,
+                ..AnimationConfig::default()
+            },
         };
         save_config(&file, &cfg).unwrap();
         assert_eq!(load_config(&file), cfg);

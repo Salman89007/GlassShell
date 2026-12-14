@@ -29,6 +29,7 @@ pub enum Page {
     Appearance,
     Dock,
     Desktop,
+    Animations,
     Layout,
     Files,
     FileTypes,
@@ -44,11 +45,12 @@ pub enum Page {
     About,
 }
 
-const PAGES: [(Page, L, &str); 17] = [
+const PAGES: [(Page, L, &str); 18] = [
     (Page::General, L::Settings, "Genel"),
     (Page::Appearance, L::Palette, "Görünüm"),
     (Page::Dock, L::PanelBottom, "Dock"),
     (Page::Desktop, L::Monitor, "Masaüstü"),
+    (Page::Animations, L::WandSparkles, "Animations"),
     (Page::Layout, L::LayoutGrid, "Sayfa düzeni"),
     (Page::Files, L::Folder, "Dosyalar ve klasörler"),
     (Page::FileTypes, L::FileType, "Dosya türleri"),
@@ -518,6 +520,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity))
         }
         Page::Desktop => crate::desktop_page::page(p, s),
+        Page::Animations => crate::dock::glassshell::anim_page::page(p, cx),
         Page::Layout => layout(p, s, cx),
         Page::Files => files(p, s, cx),
         Page::FileTypes => crate::open_rules_page::page(p, s),
@@ -551,6 +554,7 @@ pub fn page_from_arg(name: &str) -> Page {
         "general" => Page::General,
         "appearance" => Page::Appearance,
         "dock" => Page::Dock,
+        "animations" => Page::Animations,
         "filetypes" => Page::FileTypes,
         "hypersearch" => Page::Search,
         "advanced" => Page::Advanced,
