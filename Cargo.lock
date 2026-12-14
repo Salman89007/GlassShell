@@ -3765,6 +3765,15 @@ name = "gs-island"
 version = "1.2.2"
 
 [[package]]
+name = "gs-window-fx"
+version = "1.2.2"
+dependencies = [
+ "gs-anim",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,11 @@
+[package]
+name = "gs-window-fx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gs-anim = { path = "../gs-anim" }
+windows.workspace = true
+windows-core.workspace = true
