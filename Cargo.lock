@@ -3749,6 +3749,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gs-island"
+version = "1.2.2"
+
+[[package]]
 name = "h2"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7387,6 +7391,8 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre-windows",
+ "gs-anim",
+ "gs-island",
  "image",
  "log",
  "mail-parser",

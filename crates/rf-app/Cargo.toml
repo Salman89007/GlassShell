@@ -53,6 +53,8 @@ unicode-segmentation = "1"
 
 [target.'cfg(windows)'.dependencies]
 rf-win.workspace = true
+gs-anim = { path = "../gs-anim" }
+gs-island = { path = "../gs-island" }
 rf-elevate = { path = "../rf-elevate" }
 # installer and auto-update (GitHub Releases)
 velopack = "=1.2.161"
