@@ -102,6 +102,7 @@ pub fn restore_windows(paths: &DataPaths, logger: Option<&Logger>) -> RestoreRep
     let (checked, shown) = show_hidden_taskbars(logger);
     report.taskbars_checked = checked;
     report.taskbars_shown = shown;
+    let _ = fs::remove_file(paths.root.join(crate::dock_watchdog::MERGED_DOCK_LOCK));
 
     // 3. Put back saved dock settings backup if present.
     match restore_dock_settings_backup(&paths.dock_backup_file) {

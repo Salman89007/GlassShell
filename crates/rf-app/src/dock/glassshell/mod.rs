@@ -9,6 +9,7 @@
 pub(crate) mod anim_page;
 pub(crate) mod dock_look;
 pub(crate) mod island;
+pub(crate) mod merged_dock;
 
 use std::fs;
 use std::io;
@@ -171,11 +172,17 @@ pub(crate) fn mutate_config_live(cx: &mut App, edit: impl FnOnce(&mut GlassConfi
         .detach();
 }
 
+/// Returns `true` while our unique merged Liquid Pill dock is active (hides upstream's 3 islands).
+pub(crate) fn merged_dock_active() -> bool {
+    merged_dock::is_active()
+}
+
 /// Called at dock startup and whenever `reload` arrives on the dock's control pipe.
 pub(crate) fn on_settings(cx: &mut App) {
     let cfg = load_config_from(&config_path());
     set_cached_animations(cfg.animations.clone());
     island::on_settings(cfg.island_enabled, cx);
+    merged_dock::on_settings(cfg.merged_dock_enabled, cx);
     dock_look::sync(cfg.win12_dock_look, &dock_backup_path(), cx);
 }
 

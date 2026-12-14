@@ -3738,6 +3738,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gs-dock"
+version = "1.2.2"
+dependencies = [
+ "gs-anim",
+ "rf-win",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "gs-guard"
 version = "1.2.2"
 dependencies = [
@@ -7392,6 +7404,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre-windows",
  "gs-anim",
+ "gs-dock",
  "gs-island",
  "image",
  "log",

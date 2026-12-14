@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use gs_guard::config::{DataPaths, load_config};
+use gs_guard::dock_watchdog::DockWatchdog;
 use gs_guard::logger::{Logger, append_emergency_line};
 use gs_guard::restore::{DOCK_PIPE_APP, process_start_time_100ns, restore_windows};
 use gs_guard::safety::{
@@ -124,8 +125,9 @@ fn main() -> ExitCode {
             println!("lock:            {lock:?}");
             println!("recent_crashes:  {crashes}");
             println!("dock_running:    {dock_up}");
-            println!("island_enabled:  {}", cfg.island_enabled);
-            println!("win12_dock_look: {}", cfg.win12_dock_look);
+            println!("island_enabled:       {}", cfg.island_enabled);
+            println!("merged_dock_enabled:  {}", cfg.merged_dock_enabled);
+            println!("win12_dock_look:      {}", cfg.win12_dock_look);
             ExitCode::SUCCESS
         }
         Mode::Run => run_guard(paths),
@@ -185,6 +187,9 @@ fn run_guard(paths: DataPaths) -> ExitCode {
 
     let logger = Logger::open(paths.log_file.clone());
     logger.info(&format!("gs-guard started (pid={pid})"));
+
+    // Independent crash watchdog: immediately restores Shell_TrayWnd if merged dock crashes.
+    let _watchdog = DockWatchdog::start(paths.clone());
 
     match tray::run(paths, logger) {
         Ok(()) => ExitCode::SUCCESS,

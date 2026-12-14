@@ -50,6 +50,7 @@ const VK_R: u32 = 0x52;
 
 const CMD_TOGGLE_ISLAND: u32 = 1001;
 const CMD_TOGGLE_WIN12_DOCK: u32 = 1002;
+const CMD_TOGGLE_MERGED_DOCK: u32 = 1006;
 const CMD_RESTORE_NOW: u32 = 1003;
 const CMD_OPEN_LOG: u32 = 1004;
 const CMD_EXIT: u32 = 1005;
@@ -76,6 +77,7 @@ thread_local! {
 struct MenuSnapshot {
     island_enabled: bool,
     win12_dock_look: bool,
+    merged_dock_enabled: bool,
 }
 
 /// Stores `paths` for emergency panic/re-entrancy logging and restore.
@@ -249,6 +251,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     let snap = with_state_mut("menu_snapshot", |st| MenuSnapshot {
                         island_enabled: st.config.island_enabled,
                         win12_dock_look: st.config.win12_dock_look,
+                        merged_dock_enabled: st.config.merged_dock_enabled,
                     });
                     // 2. Show menu with TPM_RETURNCMD (no RefCell borrow held!).
                     if let Some(snap) = snap
@@ -340,6 +343,20 @@ fn handle_menu_command(hwnd: HWND, cmd: u32) {
                 let _ = rf_win::single_instance::send_to(DOCK_PIPE_APP, "reload");
             }
         }
+        CMD_TOGGLE_MERGED_DOCK => {
+            let changed = with_state_mut("toggle_merged_dock", |st| {
+                st.config.merged_dock_enabled = !st.config.merged_dock_enabled;
+                let _ = save_config(&st.paths.config_file, &st.config);
+                st.logger.info(&format!(
+                    "merged_dock_enabled = {}",
+                    st.config.merged_dock_enabled
+                ));
+                true
+            });
+            if changed.is_some() {
+                let _ = rf_win::single_instance::send_to(DOCK_PIPE_APP, "reload");
+            }
+        }
         CMD_RESTORE_NOW => {
             trigger_restore_action("tray menu Restore Windows");
         }
@@ -366,6 +383,8 @@ fn show_context_menu(hwnd: HWND, snap: MenuSnapshot) -> Option<u32> {
         let menu = CreatePopupMenu().ok()?;
         let island_flags = MF_STRING | if snap.island_enabled { MF_CHECKED } else { MF_UNCHECKED };
         let dock_flags = MF_STRING | if snap.win12_dock_look { MF_CHECKED } else { MF_UNCHECKED };
+        let merged_flags =
+            MF_STRING | if snap.merged_dock_enabled { MF_CHECKED } else { MF_UNCHECKED };
 
         let _ = AppendMenuW(
             menu,
@@ -375,9 +394,15 @@ fn show_context_menu(hwnd: HWND, snap: MenuSnapshot) -> Option<u32> {
         );
         let _ = AppendMenuW(
             menu,
+            merged_flags,
+            CMD_TOGGLE_MERGED_DOCK as usize,
+            w!("Merged GlassShell Dock (Replaces Taskbar)"),
+        );
+        let _ = AppendMenuW(
+            menu,
             dock_flags,
             CMD_TOGGLE_WIN12_DOCK as usize,
-            w!("Win12 Dock Look"),
+            w!("Win12 Dock Look (Upstream Preset)"),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(

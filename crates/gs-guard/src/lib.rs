@@ -8,6 +8,7 @@
 //! - `glassshell.json` feature toggles (all off by default)
 
 pub mod config;
+pub mod dock_watchdog;
 pub mod logger;
 pub mod restore;
 pub mod safety;

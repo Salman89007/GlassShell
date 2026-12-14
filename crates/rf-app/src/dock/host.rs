@@ -1083,6 +1083,17 @@ fn region_differs(last: Option<&[hit::Part]>, parts: &[hit::Part]) -> bool {
     last != Some(parts)
 }
 
+/// Re-applies visibility on every monitor's upstream dock islands (used when GlassShell's merged dock toggles).
+pub(super) fn refresh_all_visibility(cx: &mut App) {
+    let ids: Vec<MonId> = cx
+        .try_global::<Host>()
+        .map(|h| h.docks.iter().map(|d| d.id).collect())
+        .unwrap_or_default();
+    for id in ids {
+        apply_visibility(id, cx);
+    }
+}
+
 /// Shows or hides the islands of one dock (a full-screen application is in front on its monitor, or left it).
 fn apply_visibility(mon: MonId, cx: &mut App) {
     // a slide under way stops here, and its windows go back to their places
@@ -1092,7 +1103,7 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     });
     let Some(host) = cx.try_global::<Host>() else { return };
     let Some(dock) = host.dock(mon) else { return };
-    let visible = !dock.fullscreen && !dock.tucked;
+    let visible = !dock.fullscreen && !dock.tucked && !super::glassshell::merged_dock_active();
     let hwnds: Vec<isize> = dock.placed.iter().map(|p| p.hwnd).collect();
     let home: Vec<(isize, Rect)> = if stopped == Some(true) { island_windows(dock) } else { Vec::new() };
     let panel_here = host.active_dock().id == mon;
