@@ -6,6 +6,7 @@
 //! Configuration is read from `glassshell.json` (written by `gs-guard` tray menu).
 //! Every feature is OFF by default.
 
+pub(crate) mod dock_look;
 pub(crate) mod island;
 
 use std::path::{Path, PathBuf};
@@ -21,17 +22,24 @@ pub(crate) struct GlassConfig {
     pub win12_dock_look: bool,
 }
 
-/// Resolves the `glassshell.json` path matching `gs-guard`:
+/// Resolves the GlassShell data directory matching `gs-guard`:
 /// `RUSTYFILES_CONFIG_DIR` first (isolated test copies), else `%LOCALAPPDATA%\GlassShell`.
-pub(crate) fn config_path() -> PathBuf {
-    let dir = std::env::var_os("RUSTYFILES_CONFIG_DIR")
+pub(crate) fn data_dir() -> PathBuf {
+    std::env::var_os("RUSTYFILES_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("GlassShell"))
         })
-        .unwrap_or_else(|| PathBuf::from("data"));
-    dir.join("glassshell.json")
+        .unwrap_or_else(|| PathBuf::from("data"))
+}
+
+pub(crate) fn config_path() -> PathBuf {
+    data_dir().join("glassshell.json")
+}
+
+pub(crate) fn dock_backup_path() -> PathBuf {
+    data_dir().join("dock-backup.json")
 }
 
 pub(crate) fn load_config_from(path: &Path) -> GlassConfig {
@@ -45,6 +53,7 @@ pub(crate) fn load_config_from(path: &Path) -> GlassConfig {
 pub(crate) fn on_settings(cx: &mut App) {
     let cfg = load_config_from(&config_path());
     island::on_settings(cfg.island_enabled, cx);
+    dock_look::sync(cfg.win12_dock_look, &dock_backup_path(), cx);
 }
 
 #[cfg(test)]

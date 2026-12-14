@@ -1,3 +1,6 @@
+> **GlassShell (Windows 12 desktop shell fork)** — Built on top of **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** by **Özer Güzel (gelenmedya)** under the [MIT License](LICENSE).
+> Adds a shared spring-physics animation layer (`crates/gs-anim`), a top-center Dynamic Island (`crates/gs-island`, `dock/glassshell/`), a reversible Windows 12 floating glass dock preset, and an independent `gs-guard` safety kill switch (`Ctrl+Alt+Shift+R` + tray **Restore Windows**). Runtime-only: never modifies `C:\Windows` or `System32`. All new features are off by default.
+
 <p align="center">
   <b>English</b> ·
   <a href="README.zh-CN.md">简体中文</a> ·

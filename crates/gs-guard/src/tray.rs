@@ -460,8 +460,12 @@ fn open_file_in_shell(path: &std::path::Path) {
 mod tests {
     use super::*;
 
+    /// Serializes tests that swap the process-global `EMERGENCY_PATHS`.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn reentrant_try_borrow_mut_logs_and_does_not_panic() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "gs-guard-tray-reenter-{}",
             std::process::id()
@@ -494,6 +498,7 @@ mod tests {
 
     #[test]
     fn catch_unwind_boundary_absorbs_panic_and_logs() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "gs-guard-tray-unwind-{}",
             std::process::id()
