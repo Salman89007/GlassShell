@@ -3731,6 +3731,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gs-anim"
+version = "1.2.2"
+dependencies = [
+ "rf-win",
+]
+
+[[package]]
 name = "gs-guard"
 version = "1.2.2"
 dependencies = [
