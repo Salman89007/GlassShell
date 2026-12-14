@@ -11,7 +11,9 @@
 pub mod capture;
 pub mod genie;
 pub mod overlay;
+pub mod watcher;
 
 pub use capture::{CapturedBitmap, capture_window_bgra, set_transitions_disabled};
 pub use genie::{FxRect, GenieVertex, build_genie_mesh, build_scale_fade_quad};
 pub use overlay::{OverlayStats, play_genie_animation, play_scale_fade_animation};
+pub use watcher::{FxConfig, TargetLookup, WindowFxWatcher};

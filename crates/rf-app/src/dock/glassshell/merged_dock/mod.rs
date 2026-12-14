@@ -15,7 +15,7 @@
 mod view;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -39,6 +39,25 @@ use view::MergedDockView;
 /// Fast atomic flag read by `dock::host::apply_visibility` so upstream's 3 islands stay
 /// hidden while our single merged dock is active.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Maps each running window HWND -> its app's physical-pixel icon rect inside the merged dock
+/// so Genie minimize/restore flies directly into the exact app icon.
+static HWND_ICON_RECTS: OnceLock<Mutex<HashMap<isize, gs_window_fx::FxRect>>> = OnceLock::new();
+
+fn icon_rect_map() -> &'static Mutex<HashMap<isize, gs_window_fx::FxRect>> {
+    HWND_ICON_RECTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn dock_icon_rect_for_hwnd(hwnd: isize) -> Option<gs_window_fx::FxRect> {
+    if !is_active() {
+        return None;
+    }
+    icon_rect_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&hwnd)
+        .copied()
+}
 
 pub(crate) fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
@@ -295,6 +314,10 @@ fn start(cx: &mut App) {
 
 fn stop(cx: &mut App) {
     ACTIVE.store(false, Ordering::Relaxed);
+    icon_rect_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     if !cx.has_global::<MergedDock>() {
         return;
     }
@@ -700,6 +723,27 @@ fn refresh_window(cx: &mut App) {
     let slots = build_slots(&d.apps);
     let lay = compute_layout(&slots, None, 0.0, mon_w_log, LiquidPillStyle::DEFAULT);
     let frame = host_rect_bottom_center(mon_rect, lay.host_width, scale);
+
+    // Publish each running window's exact dock-icon rect (physical screen px) for Genie animations.
+    {
+        let st = LiquidPillStyle::DEFAULT;
+        let mut map = icon_rect_map().lock().unwrap_or_else(|e| e.into_inner());
+        map.clear();
+        for slot in &lay.slots {
+            if let SlotKind::App { index, .. } = slot.kind
+                && let Some(app) = d.apps.get(index)
+            {
+                let top_log = lay.plate[1] + (st.plate_height - slot.width) * 0.5;
+                let left = frame.left as f32 + slot.x * scale;
+                let top = frame.top as f32 + top_log * scale;
+                let size = slot.width * scale;
+                let rect = gs_window_fx::FxRect::new(left, top, left + size, top + size);
+                for &win_hwnd in &app.windows {
+                    map.insert(win_hwnd, rect);
+                }
+            }
+        }
+    }
 
     let want_visible = !d.hidden_for_fullscreen;
     let hwnd = d.hwnd;

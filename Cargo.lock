@@ -7415,6 +7415,7 @@ dependencies = [
  "gs-anim",
  "gs-dock",
  "gs-island",
+ "gs-window-fx",
  "image",
  "log",
  "mail-parser",

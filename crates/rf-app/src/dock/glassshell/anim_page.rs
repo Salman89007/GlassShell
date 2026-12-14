@@ -17,7 +17,7 @@ use crate::settings_view::{card, section, switch};
 use crate::theme::Palette;
 
 const SPEED_STEP: f32 = 0.25;
-const SPEED_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+const SPEED_PRESETS: [(&str, f32); 3] = [("Slow", 0.5), ("Classic", 1.0), ("Fast", 2.0)];
 
 /// Builds all Settings cards for the "Animations" page.
 pub(crate) fn page(p: &Palette, _cx: &mut App) -> Vec<AnyElement> {
@@ -164,18 +164,18 @@ fn speed_card(p: &Palette, anim: &AnimationConfig, active: bool) -> AnyElement {
             })
     };
 
-    let mut chips = h_flex().gap(px(6.)).items_center().flex_wrap();
-    for (idx, preset) in SPEED_PRESETS.iter().copied().enumerate() {
+    let mut chips = h_flex().gap(px(8.)).items_center().flex_wrap();
+    for (idx, (name, preset)) in SPEED_PRESETS.iter().copied().enumerate() {
         let selected = (speed - preset).abs() < 0.01;
         let chip_id: SharedString = format!("gs-anim-spd-{idx}").into();
         chips = chips.child(
             div()
                 .id(chip_id)
-                .px(px(10.))
-                .py(px(4.))
+                .px(px(12.))
+                .py(px(5.))
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(px(12.))
                 .font_weight(if selected {
                     FontWeight::SEMIBOLD
                 } else {
@@ -190,7 +190,7 @@ fn speed_card(p: &Palette, anim: &AnimationConfig, active: bool) -> AnyElement {
                         accent.opacity(0.22)
                     })
                 })
-                .child(format!("{preset}x"))
+                .child(format!("{name} ({preset}x)"))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     mutate_config_live(cx, |c| c.animations.speed = preset);
                 }),

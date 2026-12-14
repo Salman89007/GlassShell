@@ -56,6 +56,7 @@ rf-win.workspace = true
 gs-anim = { path = "../gs-anim" }
 gs-island = { path = "../gs-island" }
 gs-dock = { path = "../gs-dock" }
+gs-window-fx = { path = "../gs-window-fx" }
 rf-elevate = { path = "../rf-elevate" }
 # installer and auto-update (GitHub Releases)
 velopack = "=1.2.161"

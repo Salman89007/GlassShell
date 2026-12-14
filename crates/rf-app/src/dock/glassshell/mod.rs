@@ -14,10 +14,11 @@ pub(crate) mod merged_dock;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
-use gpui_kit::App;
+use gpui_kit::{App, Global};
 use gs_anim::{MotionPolicy, clamp_speed};
+use gs_window_fx::{FxConfig, WindowFxWatcher};
 use serde::{Deserialize, Serialize};
 
 /// Per-feature animation settings stored in `glassshell.json` (mirrors `gs_guard::config::AnimationConfig`).
@@ -177,6 +178,41 @@ pub(crate) fn merged_dock_active() -> bool {
     merged_dock::is_active()
 }
 
+/// GPUI global owning the background `WindowFxWatcher` (Genie minimize/restore & Close effects).
+struct WindowFxGlobal {
+    watcher: WindowFxWatcher,
+}
+
+impl Global for WindowFxGlobal {}
+
+fn sync_window_fx(anim: &AnimationConfig, cx: &mut App) {
+    let want_genie = anim.enabled && anim.minimize_genie;
+    let want_close = anim.enabled && anim.close_animation;
+    let fx_cfg = FxConfig {
+        genie_enabled: want_genie,
+        close_enabled: want_close,
+        speed: anim.clamped_speed(),
+    };
+    let want_any = want_genie || want_close;
+
+    match (want_any, cx.has_global::<WindowFxGlobal>()) {
+        (true, false) => {
+            let lookup = Arc::new(|hwnd: isize| merged_dock::dock_icon_rect_for_hwnd(hwnd));
+            let watcher = WindowFxWatcher::start(fx_cfg, lookup);
+            cx.set_global(WindowFxGlobal { watcher });
+            log::info!("glassshell: WindowFxWatcher started (genie={want_genie}, close={want_close})");
+        }
+        (true, true) => {
+            cx.global::<WindowFxGlobal>().watcher.update_config(fx_cfg);
+        }
+        (false, true) => {
+            let _ = cx.remove_global::<WindowFxGlobal>();
+            log::info!("glassshell: WindowFxWatcher stopped (all DWM transition flags restored)");
+        }
+        (false, false) => {}
+    }
+}
+
 /// Called at dock startup and whenever `reload` arrives on the dock's control pipe.
 pub(crate) fn on_settings(cx: &mut App) {
     let cfg = load_config_from(&config_path());
@@ -184,6 +220,7 @@ pub(crate) fn on_settings(cx: &mut App) {
     island::on_settings(cfg.island_enabled, cx);
     merged_dock::on_settings(cfg.merged_dock_enabled, cx);
     dock_look::sync(cfg.win12_dock_look, &dock_backup_path(), cx);
+    sync_window_fx(&cfg.animations, cx);
 }
 
 #[cfg(test)]
