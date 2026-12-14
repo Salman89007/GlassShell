@@ -247,11 +247,14 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             WM_TRAY_ICON => {
                 if lparam.0 as u32 == WM_RBUTTONUP {
-                    // 1. Copy menu state out, drop borrow immediately.
-                    let snap = with_state_mut("menu_snapshot", |st| MenuSnapshot {
-                        island_enabled: st.config.island_enabled,
-                        win12_dock_look: st.config.win12_dock_look,
-                        merged_dock_enabled: st.config.merged_dock_enabled,
+                    // 1. Reload latest glassshell.json so we never show stale state if Settings changed it.
+                    let snap = with_state_mut("menu_snapshot", |st| {
+                        st.config = load_config(&st.paths.config_file);
+                        MenuSnapshot {
+                            island_enabled: st.config.island_enabled,
+                            win12_dock_look: st.config.win12_dock_look,
+                            merged_dock_enabled: st.config.merged_dock_enabled,
+                        }
                     });
                     // 2. Show menu with TPM_RETURNCMD (no RefCell borrow held!).
                     if let Some(snap) = snap
@@ -316,6 +319,7 @@ fn handle_menu_command(hwnd: HWND, cmd: u32) {
     match cmd {
         CMD_TOGGLE_ISLAND => {
             let changed = with_state_mut("toggle_island", |st| {
+                st.config = load_config(&st.paths.config_file);
                 st.config.island_enabled = !st.config.island_enabled;
                 let _ = save_config(&st.paths.config_file, &st.config);
                 st.logger.info(&format!(
@@ -331,6 +335,7 @@ fn handle_menu_command(hwnd: HWND, cmd: u32) {
         }
         CMD_TOGGLE_WIN12_DOCK => {
             let changed = with_state_mut("toggle_win12_dock", |st| {
+                st.config = load_config(&st.paths.config_file);
                 st.config.win12_dock_look = !st.config.win12_dock_look;
                 let _ = save_config(&st.paths.config_file, &st.config);
                 st.logger.info(&format!(
@@ -345,6 +350,7 @@ fn handle_menu_command(hwnd: HWND, cmd: u32) {
         }
         CMD_TOGGLE_MERGED_DOCK => {
             let changed = with_state_mut("toggle_merged_dock", |st| {
+                st.config = load_config(&st.paths.config_file);
                 st.config.merged_dock_enabled = !st.config.merged_dock_enabled;
                 let _ = save_config(&st.paths.config_file, &st.config);
                 st.logger.info(&format!(

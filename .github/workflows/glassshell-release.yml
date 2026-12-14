@@ -7,14 +7,36 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g. glassshell-v0.2.0)"
+        description: "Release tag name (e.g. glassshell-v0.2.1)"
         required: true
-        default: "glassshell-v0.2.0"
+        default: "glassshell-v0.2.1"
 
 permissions:
   contents: write
 
 jobs:
+  # Run debug crate tests in parallel on a separate runner so they don't delay the release build.
+  test-glassshell:
+    name: Test GlassShell crates
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo (test)
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: glassshell-test
+
+      - name: Run GlassShell crate tests
+        shell: pwsh
+        run: cargo test --locked -p gs-guard -p gs-anim -p gs-island -p gs-dock -p gs-window-fx
+
   build-windows-release:
     name: Build & Publish Windows x64 (.exe + zip + Setup.exe)
     runs-on: windows-latest
@@ -30,56 +52,59 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Cache Cargo registry and target
+      - name: Cache Cargo (release)
         uses: Swatinem/rust-cache@v2
-
-      - name: Run GlassShell crate tests
-        shell: pwsh
-        run: |
-          cargo test --locked -p gs-guard -p gs-anim -p gs-island -p gs-dock -p gs-window-fx
+        with:
+          shared-key: glassshell-release-x64
 
       - name: Build release binaries (existing release profile)
         shell: pwsh
-        run: |
-          cargo build --release --locked -p rf-app -p gs-guard
+        run: cargo build --release --locked -p rf-app -p gs-guard
 
       - name: Stage portable bundle and build NSIS Setup.exe
         id: pkg
         shell: pwsh
         run: |
-          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
-          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          $rawTag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
+          $ver = $rawTag -replace '^glassshell-', ''
+          "tag=$rawTag" | Out-File -Append $env:GITHUB_OUTPUT
+          "ver=$ver"    | Out-File -Append $env:GITHUB_OUTPUT
 
           $stage = "dist\portable"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\release\rustyfiles.exe" "$stage\rustyfiles.exe"
+          Copy-Item "target\release\directlook.exe" "$stage\directlook.exe"
           Copy-Item "target\release\gs-guard.exe"   "$stage\gs-guard.exe"
           Copy-Item "LICENSE"                       "$stage\LICENSE"
           Copy-Item "docs\glassshell\RELEASE.md"    "$stage\README.md"
 
-          @"
-          @echo off
-          start "" "%~dp0gs-guard.exe"
-          start "" "%~dp0rustyfiles.exe" --dock
-          "@ | Set-Content -Encoding ASCII "$stage\start-glassshell.bat"
+          @(
+            '@echo off',
+            'start "" "%~dp0gs-guard.exe"',
+            'start "" "%~dp0rustyfiles.exe" --dock'
+          ) -join "`r`n" | Set-Content -Encoding ASCII "$stage\start-glassshell.bat"
 
-          @"
-          @echo off
-          "%~dp0gs-guard.exe" --restore
-          pause
-          "@ | Set-Content -Encoding ASCII "$stage\restore-windows.bat"
+          @(
+            '@echo off',
+            '"%~dp0gs-guard.exe" --restore',
+            'pause'
+          ) -join "`r`n" | Set-Content -Encoding ASCII "$stage\restore-windows.bat"
 
-          $zipPath = "dist\GlassShell-$tag-win64-portable.zip"
+          $zipPath = "dist\GlassShell-$ver-win64-portable.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
 
-          # Build user-scoped Setup.exe using pre-installed NSIS (no admin required)
-          $setupExe = "dist\GlassShell-$tag-Setup.exe"
-          & "C:\Program Files (x86)\NSIS\makensis.exe" `
-            "/DVERSION=$tag" `
-            "/DSTAGE_DIR=$PWD\$stage" `
-            "/DOUT_FILE=$PWD\$setupExe" `
-            "installer\glassshell.nsi"
-          if ($LASTEXITCODE -ne 0) { throw "makensis failed with $LASTEXITCODE" }
+          # Locate makensis (pre-installed on windows-latest) and build user-scoped Setup.exe
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if ($makensis) {
+            $setupExe = "dist\GlassShell-$ver-Setup.exe"
+            & $makensis "/DVERSION=$ver" "/DSTAGE_DIR=$PWD\$stage" "/DOUT_FILE=$PWD\$setupExe" "installer\glassshell.nsi"
+            if ($LASTEXITCODE -ne 0) { throw "makensis failed with $LASTEXITCODE" }
+          } else {
+            Write-Warning "makensis not found; publishing portable zip and raw .exe files"
+          }
 
           Get-ChildItem dist\ | Format-Table Name, Length
 
@@ -87,10 +112,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.pkg.outputs.tag }}
-          name: GlassShell ${{ steps.pkg.outputs.tag }}
+          name: GlassShell ${{ steps.pkg.outputs.ver }}
           body_path: docs/glassshell/RELEASE.md
           files: |
             target/release/rustyfiles.exe
+            target/release/directlook.exe
             target/release/gs-guard.exe
-            dist/GlassShell-${{ steps.pkg.outputs.tag }}-win64-portable.zip
-            dist/GlassShell-${{ steps.pkg.outputs.tag }}-Setup.exe
+            dist/GlassShell-${{ steps.pkg.outputs.ver }}-win64-portable.zip
+            dist/GlassShell-${{ steps.pkg.outputs.ver }}-Setup.exe

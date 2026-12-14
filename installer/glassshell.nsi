@@ -26,6 +26,7 @@ UninstPage instfiles
 Section "Install"
   SetOutPath "$INSTDIR"
   File "${STAGE_DIR}\rustyfiles.exe"
+  File "${STAGE_DIR}\directlook.exe"
   File "${STAGE_DIR}\gs-guard.exe"
   File "${STAGE_DIR}\start-glassshell.bat"
   File "${STAGE_DIR}\restore-windows.bat"
@@ -52,6 +53,7 @@ Section "Uninstall"
   ExecWait '"$INSTDIR\gs-guard.exe" --restore'
 
   Delete "$INSTDIR\rustyfiles.exe"
+  Delete "$INSTDIR\directlook.exe"
   Delete "$INSTDIR\gs-guard.exe"
   Delete "$INSTDIR\start-glassshell.bat"
   Delete "$INSTDIR\restore-windows.bat"

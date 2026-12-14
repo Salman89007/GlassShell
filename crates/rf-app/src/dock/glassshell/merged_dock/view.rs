@@ -391,15 +391,21 @@ fn render_slot(
                 st.indicator_idle_w
             };
             let ind_y = plate_y + st.plate_height - 6.0;
-            let ind_x = slot.x + (slot.width - ind_w) / 2.0;
+            let ind_left_in_col = ((slot.width - ind_w) / 2.0).max(0.0);
 
             let id: SharedString = format!("gs-md-app-{slot_idx}").into();
-            let mut wrap = div().absolute().inset_0();
-            wrap = wrap.child(
+            // Confine each slot strictly to its own horizontal column so earlier icons stay clickable.
+            let mut col = div()
+                .absolute()
+                .left(px(slot.x))
+                .top(px(0.))
+                .w(px(slot.width))
+                .h_full();
+            col = col.child(
                 div()
                     .id(id)
                     .absolute()
-                    .left(px(slot.x))
+                    .left(px(0.))
                     .top(px(top))
                     .size(px(icon_h))
                     .cursor_pointer()
@@ -413,10 +419,10 @@ fn render_slot(
                     ),
             );
             if *running {
-                wrap = wrap.child(
+                col = col.child(
                     div()
                         .absolute()
-                        .left(px(ind_x))
+                        .left(px(ind_left_in_col))
                         .top(px(ind_y))
                         .w(px(ind_w))
                         .h(px(st.indicator_h))
@@ -424,7 +430,7 @@ fn render_slot(
                         .bg(if *focused { ink.accent } else { ink.quiet }),
                 );
             }
-            wrap.into_any_element()
+            col.into_any_element()
         }
         SlotKind::Divider => div()
             .absolute()
