@@ -48,7 +48,9 @@ fn open_settings() {
             return;
         }
         if let Ok(me) = std::env::current_exe() {
-            let _ = std::process::Command::new(me.with_file_name("rustyfiles.exe")).arg("--settings=directlook").spawn();
+            let sibling = me.with_file_name("rustyfiles.exe");
+            let target = if sibling.exists() { sibling } else { me };
+            let _ = std::process::Command::new(target).arg("--settings=directlook").spawn();
         }
     });
 }
@@ -210,7 +212,7 @@ pub fn main() {
         .init();
     crate::background::DIRECTLOOK_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
 
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<String> = std::env::args().skip(1).skip_while(|a| a == "--directlook").collect();
     let first = parse_args(&raw.iter().map(String::as_str).collect::<Vec<_>>());
     let _instance = match rf_win::single_instance::acquire_app(&app_name(), &first.encode()) {
         rf_win::single_instance::Role::Forwarded => return,

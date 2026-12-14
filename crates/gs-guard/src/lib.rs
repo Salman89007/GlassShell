@@ -7,6 +7,7 @@
 //! - Rotating local log (window class names only, never window titles)
 //! - `glassshell.json` feature toggles (all off by default)
 
+pub mod cli;
 pub mod config;
 pub mod dock_watchdog;
 pub mod logger;

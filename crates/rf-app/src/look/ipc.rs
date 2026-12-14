@@ -149,11 +149,21 @@ pub fn send(msg: Msg, start: bool) {
         if !start {
             return;
         }
-        let Some(exe) = exe() else {
-            log::warn!("directlook.exe bulunamadı");
-            return;
+        // GlassShell single-exe fallback: if no sibling directlook.exe exists, invoke self with --directlook.
+        let (exe, embedded) = match exe() {
+            Some(p) => (p, false),
+            None => match std::env::current_exe() {
+                Ok(me) => (me, true),
+                Err(_) => {
+                    log::warn!("directlook.exe bulunamadı");
+                    return;
+                }
+            },
         };
         let mut cmd = std::process::Command::new(exe);
+        if embedded {
+            cmd.arg("--directlook");
+        }
         if text.is_empty() {
             cmd.arg("--background");
         } else {

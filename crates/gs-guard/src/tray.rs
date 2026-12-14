@@ -51,6 +51,7 @@ const VK_R: u32 = 0x52;
 const CMD_TOGGLE_ISLAND: u32 = 1001;
 const CMD_TOGGLE_WIN12_DOCK: u32 = 1002;
 const CMD_TOGGLE_MERGED_DOCK: u32 = 1006;
+const CMD_OPEN_SETTINGS: u32 = 1007;
 const CMD_RESTORE_NOW: u32 = 1003;
 const CMD_OPEN_LOG: u32 = 1004;
 const CMD_EXIT: u32 = 1005;
@@ -318,7 +319,7 @@ fn trigger_restore_action(source: &str) {
 fn handle_menu_command(hwnd: HWND, cmd: u32) {
     match cmd {
         CMD_TOGGLE_ISLAND => {
-            let changed = with_state_mut("toggle_island", |st| {
+            let enabled = with_state_mut("toggle_island", |st| {
                 st.config = load_config(&st.paths.config_file);
                 st.config.island_enabled = !st.config.island_enabled;
                 let _ = save_config(&st.paths.config_file, &st.config);
@@ -326,15 +327,14 @@ fn handle_menu_command(hwnd: HWND, cmd: u32) {
                     "island_enabled = {}",
                     st.config.island_enabled
                 ));
-                true
+                st.config.island_enabled
             });
-            if changed.is_some() {
-                // Tell the dock to reload outside any RefCell borrow.
-                let _ = rf_win::single_instance::send_to(DOCK_PIPE_APP, "reload");
+            if let Some(is_on) = enabled {
+                notify_or_start_dock(is_on);
             }
         }
         CMD_TOGGLE_WIN12_DOCK => {
-            let changed = with_state_mut("toggle_win12_dock", |st| {
+            let enabled = with_state_mut("toggle_win12_dock", |st| {
                 st.config = load_config(&st.paths.config_file);
                 st.config.win12_dock_look = !st.config.win12_dock_look;
                 let _ = save_config(&st.paths.config_file, &st.config);
@@ -342,14 +342,14 @@ fn handle_menu_command(hwnd: HWND, cmd: u32) {
                     "win12_dock_look = {}",
                     st.config.win12_dock_look
                 ));
-                true
+                st.config.win12_dock_look
             });
-            if changed.is_some() {
-                let _ = rf_win::single_instance::send_to(DOCK_PIPE_APP, "reload");
+            if let Some(is_on) = enabled {
+                notify_or_start_dock(is_on);
             }
         }
         CMD_TOGGLE_MERGED_DOCK => {
-            let changed = with_state_mut("toggle_merged_dock", |st| {
+            let enabled = with_state_mut("toggle_merged_dock", |st| {
                 st.config = load_config(&st.paths.config_file);
                 st.config.merged_dock_enabled = !st.config.merged_dock_enabled;
                 let _ = save_config(&st.paths.config_file, &st.config);
@@ -357,11 +357,14 @@ fn handle_menu_command(hwnd: HWND, cmd: u32) {
                     "merged_dock_enabled = {}",
                     st.config.merged_dock_enabled
                 ));
-                true
+                st.config.merged_dock_enabled
             });
-            if changed.is_some() {
-                let _ = rf_win::single_instance::send_to(DOCK_PIPE_APP, "reload");
+            if let Some(is_on) = enabled {
+                notify_or_start_dock(is_on);
             }
+        }
+        CMD_OPEN_SETTINGS => {
+            spawn_app_with_arg("--settings=animations");
         }
         CMD_RESTORE_NOW => {
             trigger_restore_action("tray menu Restore Windows");
@@ -411,6 +414,12 @@ fn show_context_menu(hwnd: HWND, snap: MenuSnapshot) -> Option<u32> {
             w!("Win12 Dock Look (Upstream Preset)"),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_SETTINGS as usize,
+            w!("Open GlassShell Settings (Animations)"),
+        );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -484,6 +493,43 @@ fn open_file_in_shell(path: &std::path::Path) {
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
+    }
+}
+
+/// Resolves the main UI executable: unified `GlassShell.exe` if we are running inside it,
+/// or a sibling `rustyfiles.exe` when running as standalone `gs-guard.exe`.
+fn resolve_app_exe() -> Option<PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    let stem = me.file_stem()?.to_string_lossy();
+    if !stem.eq_ignore_ascii_case("gs-guard") {
+        return Some(me);
+    }
+    let sibling = me.with_file_name("rustyfiles.exe");
+    sibling.exists().then_some(sibling)
+}
+
+/// Launches the main GlassShell UI/dock executable in a detached process without holding any borrow.
+fn spawn_app_with_arg(arg: &str) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let Some(exe) = resolve_app_exe() else {
+        return;
+    };
+    let _ = std::process::Command::new(exe)
+        .arg(arg)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn();
+}
+
+/// Tells the running dock to reload `glassshell.json`; if the dock was stopped (e.g. after
+/// Restore Windows) and the user just turned a feature ON, starts `--dock` automatically.
+fn notify_or_start_dock(start_if_missing: bool) {
+    if !rf_win::single_instance::send_to(DOCK_PIPE_APP, "reload") && start_if_missing {
+        spawn_app_with_arg("--dock");
     }
 }
 

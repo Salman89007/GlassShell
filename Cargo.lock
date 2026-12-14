@@ -3738,6 +3738,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gs-app"
+version = "1.2.2"
+dependencies = [
+ "embed-resource",
+ "gs-guard",
+ "rf-app",
+ "rf-win",
+]
+
+[[package]]
 name = "gs-dock"
 version = "1.2.2"
 dependencies = [

@@ -1,0 +1,18 @@
+[package]
+name = "gs-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "GlassShell"
+path = "src/main.rs"
+
+[dependencies]
+rf-app = { path = "../rf-app" }
+gs-guard = { path = "../gs-guard" }
+rf-win.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

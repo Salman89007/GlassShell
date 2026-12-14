@@ -88,7 +88,14 @@ pub fn restore_windows(paths: &DataPaths, logger: Option<&Logger>) -> RestoreRep
             }
         } else {
             // Only reached if the dock ignored `stop` and is still answering `ping`.
-            report.dock_killed_fallback = terminate_processes_by_name("rustyfiles.exe", logger);
+            // Skip both our own PID and any live guard PID (since unified GlassShell.exe runs
+            // both the guard and the dock under the same executable name).
+            let guard_pid = crate::safety::read_lock(&paths.lock_file)
+                .filter(|lock| process_start_time_100ns(lock.pid) == Some(lock.start_time_100ns))
+                .map(|lock| lock.pid);
+            let mut killed = terminate_processes_by_name("GlassShell.exe", guard_pid, logger);
+            killed += terminate_processes_by_name("rustyfiles.exe", guard_pid, logger);
+            report.dock_killed_fallback = killed;
             if let Some(log) = logger {
                 log.warn(&format!(
                     "Dock did not exit on pipe stop; terminated {} fallback process(es)",
@@ -226,11 +233,15 @@ fn find_pids_by_name(exe_name: &str) -> Vec<u32> {
     pids
 }
 
-fn terminate_processes_by_name(exe_name: &str, logger: Option<&Logger>) -> usize {
+fn terminate_processes_by_name(
+    exe_name: &str,
+    skip_pid: Option<u32>,
+    logger: Option<&Logger>,
+) -> usize {
     let self_pid = std::process::id();
     let mut killed = 0;
     for pid in find_pids_by_name(exe_name) {
-        if pid == self_pid {
+        if pid == self_pid || skip_pid == Some(pid) {
             continue;
         }
         unsafe {
