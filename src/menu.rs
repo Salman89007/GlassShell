@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! macOS-style popup menu (port of MenuStyle.xaml): dark rounded panel, blue highlight, check marks and
 //! shortcut hints. `popup` is modal like TrackPopupMenu: it runs its own message loop and returns the
 //! chosen entry. The window holds the mouse capture, so a click anywhere else closes it.
@@ -161,7 +162,7 @@ fn register() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: GetModuleHandleW(None).unwrap().into(),
-            lpszClassName: w!("MacDockMenu"),
+            lpszClassName: w!("GlassShellMenu"),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
         };
@@ -244,7 +245,7 @@ fn track(owner: HWND, entries: &[Entry], at: Anchor, dpi: f64, from_bar: bool) -
     let mut surface = Surface::new(wpx as u32, hpx as u32);
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("MacDockMenu"), w!("MacDock Menu"), WS_POPUP,
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("GlassShellMenu"), w!("GlassShell Menu"), WS_POPUP,
             x, yy, wpx, hpx, HWND::default(), HMENU::default(), GetModuleHandleW(None).unwrap(), None,
         )
     };

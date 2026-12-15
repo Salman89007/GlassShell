@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Physical monitor coordinates; DIPs are local to each monitor's scale.
 use windows::Win32::Foundation::{BOOL, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};

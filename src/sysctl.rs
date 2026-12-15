@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! System controls behind Control Center (port of SystemControls.cs): master volume, panel brightness,
 //! Bluetooth radio, dark mode and Windows' power mode. The slow ones (WMI, radios) are called from workers.
 

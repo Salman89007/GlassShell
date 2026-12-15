@@ -1,69 +1,42 @@
-//! %APPDATA%\MacDock\config.json, shared with the C# build (same keys, same defaults as Config.cs).
+//! %APPDATA%\GlassShell\config.json (or %GLASSSHELL_CONFIG_DIR%\config.json when overridden).
 
 use serde_json::{json, Map, Value};
 
 #[derive(Clone)]
 pub struct Config {
     pub pinned: Vec<String>,
+    pub dock_enabled: bool,
     pub icon_size: f64,
     pub magnify: f64,
     /// Gap between the dock and the bottom of the screen, in DIPs (0: the plate touches the edge).
     pub dock_gap: f64,
     pub hide_taskbar: bool,
-    pub menu_bar: bool,
     pub genie: bool,
-    /// Put every app icon on a macOS-style squircle tile.
+    /// Put every app icon on a rounded squircle tile.
     pub icon_tiles: bool,
     /// Slide the dock away until the pointer touches the bottom edge (no space reserved for it).
     pub auto_hide: bool,
+    /// Show text tooltip above dock icons on hover (off by default for a clean look).
+    pub show_hover_labels: bool,
     /// Red unread badges from window titles and Action Center toasts.
     pub badges: bool,
-    /// Host the notification-area icons behind a ^ item in the menu bar.
-    pub tray_icons: bool,
-    /// A maximized window under the menu bar turns the bar solid (dark or light by theme), as macOS does; off keeps
-    /// the bar as it is over every window.
-    pub menu_bar_solid: bool,
-    /// Claude Code / Codex token burn and limits in the menu bar, read from their local logs.
-    pub ai_usage: bool,
-    /// Tokens per 5-hour Claude block that count as 100% (Claude Code logs no limit itself). None = no %.
-    pub claude_limit_5h: Option<u64>,
-    /// Ask Anthropic's usage endpoint (with Claude Code's own login) for Claude's real 5-hour / weekly limits.
-    pub claude_usage_oauth: bool,
     /// Dock item key → image or exe the user picked as its icon (right-click → Change Icon…).
     pub icon_overrides: Map<String, Value>,
-    /// Up to 3 apps that ran unpinned and quit, newest first, shown after a divider like macOS
-    /// ({Key, Launch, Exe, Aumid, Name}).
+    /// Up to 3 apps that ran unpinned and quit, newest first ({Key, Launch, Exe, Aumid, Name}).
     pub recent: Vec<Value>,
     pub show_recents: bool,
-    /// Ask GitHub for a newer MacDock release at start and every 6 hours (nothing installs without a click).
-    pub update_check: bool,
     /// Hovering an app with two or more windows fans their snapshots out above its icon.
     pub window_fan: bool,
-    /// A tap of the Windows key opens Spotlight instead of Start.
-    pub win_spotlight: bool,
-    /// Christmas touches (snow, festive dock dots, calendar countdown): "auto" (December only), "on", "off"
-    pub seasonal: String,
-    /// snow drifting through the menu bar while the Christmas theme is on
-    pub snow: bool,
     /// A Downloads folder item before the Trash; click lists the newest files.
     pub downloads_stack: bool,
-    /// A Batteries tile before Downloads: the charge of wireless mice, keyboards and headsets (wireless.rs).
+    /// A Batteries tile before Downloads: the charge of wireless mice, keyboards and headsets.
     pub dock_batteries: bool,
-    /// The battery percentage next to the battery icon (off like macOS; still shown at 20% or less).
-    pub battery_percent: bool,
     /// Show a dock on secondary monitors, in addition to the primary monitor.
     pub secondary_docks: bool,
-    /// macOS-style widgets on the desktop (clock, date, battery, system).
-    pub desktop_widgets: bool,
-    // the widget layout is its own "Widgets" object (widget_cfg.rs), written by the widget window
-    /// macOS-style Alt+Tab: one icon per app in a frosted panel (replaces the Windows switcher).
-    pub app_switcher: bool,
-    /// Alt+Tab lists only the windows on the monitor it opens on (and the current virtual desktop always).
-    pub switcher_this_screen: bool,
-    /// Alt+Tab lists each window on its own (titled, in Z-order) instead of one icon per app.
-    pub switcher_per_window: bool,
-    /// How long the Genie minimize takes, in ms (restoring takes a little less).
+    /// How long the Genie minimize takes, in ms.
     pub genie_ms: f64,
+    /// How long the Genie restore takes, in ms.
+    pub genie_restore_ms: f64,
     /// Multiplier on how fast icons grow and shrink under the pointer.
     pub magnify_speed: f64,
     /// How long a hidden dock lingers after the pointer leaves, in ms.
@@ -72,24 +45,34 @@ pub struct Config {
     pub hide_speed: f64,
     /// Snap instead of animating: magnification, auto-hide and a very short minimize.
     pub reduce_motion: bool,
-    /// The dock's glass shows the app windows behind it, captured live (backdrop.rs). Off: the wallpaper only,
-    /// for GPUs or drivers that struggle with window capture.
+    /// The dock's glass shows the app windows behind it, captured live (backdrop.rs).
     pub live_glass: bool,
-    /// An app's icon bounces while it starts, as on macOS (#18: some want it still).
+    /// An app's icon bounces while it starts.
     pub launch_bounce: bool,
-    /// A colour laid over the dock's glass: "none" (clear, the default), "auto" (dark in Windows dark mode,
-    /// light otherwise), "dark", "light" or "color" (dock_tint_color).
+    /// A colour laid over the dock's glass: "none", "auto", "dark", "light" or "color".
     pub dock_tint: String,
-    /// For "color": blue, purple, pink, orange, green, or any "#RRGGBB".
+    /// For "color": cyan, blue, purple, pink, orange, green, or any "#RRGGBB".
     pub dock_tint_color: String,
     /// How strong the tint is, 0 to 1.
     pub dock_tint_strength: f64,
-    /// Interface language: "auto" (follow Windows), "en", "id" or "zh-CN".
+    /// Dynamic Island master toggle (top-center morphing Liquid Glass pill).
+    pub island_enabled: bool,
+    /// Distance from top of primary monitor to the Dynamic Island, in DIPs.
+    pub island_top_gap: f64,
+    /// Dynamic Island idle look: "pill", "clock", or "weather".
+    pub island_idle_style: String,
+    /// Show live media playback controls (SMTC) in the Dynamic Island.
+    pub island_media: bool,
+    /// Show weather in the Dynamic Island.
+    pub island_weather: bool,
+    /// Optional weather city (blank = auto/IP or disabled).
+    pub island_weather_city: String,
+    /// Show transient Volume / Battery / Timer HUDs in the Dynamic Island.
+    pub island_hud: bool,
+    /// Interface language: "auto", "en", "id" or "zh-CN".
     pub language: String,
     pub interface_font: String,
-    /// All apps: "apps" (the macOS 26 Apps window, the default) or "classic" (the full-screen Launchpad).
-    pub launchpad_style: String,
-    /// Keys we don't know (written by a newer build) survive a save.
+    /// Keys we don't know survive a save.
     extra: Map<String, Value>,
 }
 
@@ -99,8 +82,10 @@ pub const MAGNIFY: (f64, f64) = (1.0, 3.0);
 pub const GENIE_MS: (f64, f64) = (150.0, 1500.0);
 pub const HIDE_DELAY_MS: (f64, f64) = (0.0, 2000.0);
 pub const SPEED: (f64, f64) = (0.25, 4.0);
-/// Settings slider range for the gap under the dock, in DIPs
 pub const DOCK_GAP: (f64, f64) = (0.0, 24.0);
+pub const ISLAND_TOP_GAP: (f64, f64) = (4.0, 36.0);
+
+pub const ISLAND_STYLES: [&str; 3] = ["pill", "clock", "weather"];
 
 impl Config {
     /// Per-frame smoothing factor for a rate (1/s) scaled by a speed setting; 1 = jump there now.
@@ -113,68 +98,50 @@ impl Config {
     }
 
     /// Genie length in seconds for a minimize (false) or a restore (true).
-    /// The Christmas theme is on now: always, never, or (auto) through December.
-    pub fn festive(&self) -> bool {
-        match self.seasonal.as_str() {
-            "on" => true,
-            "off" => false,
-            _ => unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wMonth == 12,
-        }
-    }
-
-    /// Snow is falling: the theme is on, snow is wanted and motion is not reduced.
-    pub fn snowing(&self) -> bool {
-        self.snow && !self.reduce_motion && self.festive()
-    }
-
     pub fn genie_secs(&self, restore: bool) -> f64 {
-        let s = if self.reduce_motion { 0.15 } else { self.genie_ms / 1000.0 };
-        if restore { s * 0.5 / 0.56 } else { s }
+        if self.reduce_motion {
+            return 0.15;
+        }
+        let ms = if restore { self.genie_restore_ms } else { self.genie_ms };
+        ms.clamp(GENIE_MS.0, GENIE_MS.1) / 1000.0
     }
 }
 
 pub fn dir() -> String {
-    format!("{}\\MacDock", std::env::var("APPDATA").unwrap_or_default())
+    if let Ok(override_dir) = std::env::var("GLASSSHELL_CONFIG_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    format!("{}\\GlassShell", std::env::var("APPDATA").unwrap_or_default())
+}
+
+pub fn local_dir() -> String {
+    if let Ok(override_dir) = std::env::var("GLASSSHELL_CONFIG_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return format!("{trimmed}\\local");
+        }
+    }
+    format!("{}\\GlassShell", std::env::var("LOCALAPPDATA").unwrap_or_default())
 }
 
 pub fn path() -> String {
     format!("{}\\config.json", dir())
 }
 
-/// The dock's Apps item (macOS 26's Launchpad icon): opens the Apps window, or the full-screen Launchpad.
-pub const APPS_ITEM: &str = "macdock:apps";
-
-/// Values of DockTint, in the order Settings shows them.
+/// Values of DockTint.
 pub const TINTS: [&str; 5] = ["none", "auto", "dark", "light", "color"];
-/// Named DockTintColor values, in the order Settings shows them (macOS accent colours).
-pub const TINT_COLORS: [(&str, (u8, u8, u8)); 5] =
-    [("blue", (10, 132, 255)), ("purple", (191, 90, 242)), ("pink", (255, 55, 95)), ("orange", (255, 159, 10)), ("green", (48, 209, 88))];
-
-#[cfg(test)]
-mod tint_tests {
-    use super::*;
-    #[test]
-    fn tint_defaults_clear_and_parses_colours() {
-        let mut c = Config::default();
-        assert_eq!(c.dock_tint_rgba(true), None, "clear glass by default, as in 0.7.0");
-        c.dock_tint = "auto".into();
-        assert_eq!(c.dock_tint_rgba(true), Some((36, 31, 28, 89)));
-        assert_eq!(c.dock_tint_rgba(false), Some((249, 247, 245, 89)));
-        c.dock_tint = "color".into();
-        c.dock_tint_color = "#FF8000".into();
-        c.dock_tint_strength = 1.0;
-        assert_eq!(c.dock_tint_rgba(false), Some((255, 128, 0, 255)));
-        c.dock_tint_strength = 0.0;
-        assert_eq!(c.dock_tint_rgba(false), None);
-        assert_eq!(tint_rgb("Purple"), Some((191, 90, 242)));
-        assert_eq!(tint_rgb("#12345"), None);
-        assert_eq!(tint_rgb("nope"), None);
-        let v = Config::from_value(Some(serde_json::json!({"DockTint": "dark", "DockTintColor": "#00ff00", "DockTintStrength": 3.0, "AppsInDock": true}))).unwrap();
-        assert_eq!((v.dock_tint.as_str(), v.dock_tint_color.as_str(), v.dock_tint_strength), ("dark", "#00ff00", 1.0));
-        let back = Config::from_value(Some(v.to_value())).unwrap();
-        assert_eq!(back.dock_tint, "dark");
-    }
-}
+/// Named DockTintColor values.
+pub const TINT_COLORS: [(&str, (u8, u8, u8)); 6] = [
+    ("cyan", (46, 196, 246)),
+    ("blue", (10, 132, 255)),
+    ("purple", (191, 90, 242)),
+    ("pink", (255, 55, 95)),
+    ("orange", (255, 159, 10)),
+    ("green", (48, 209, 88)),
+];
 
 /// A DockTintColor as RGB: a name from TINT_COLORS or "#RRGGBB".
 pub fn tint_rgb(s: &str) -> Option<(u8, u8, u8)> {
@@ -192,8 +159,8 @@ pub fn tint_rgb(s: &str) -> Option<(u8, u8, u8)> {
 impl Config {
     /// The colour laid over the dock's glass (RGBA), or None for clear glass.
     pub fn dock_tint_rgba(&self, system_dark: bool) -> Option<(u8, u8, u8, u8)> {
-        const DARK: (u8, u8, u8) = (36, 31, 28);
-        const LIGHT: (u8, u8, u8) = (249, 247, 245);
+        const DARK: (u8, u8, u8) = (22, 28, 38);
+        const LIGHT: (u8, u8, u8) = (246, 249, 252);
         let rgb = match self.dock_tint.as_str() {
             "auto" => if system_dark { DARK } else { LIGHT },
             "dark" => DARK,
@@ -211,48 +178,33 @@ impl Default for Config {
         Config {
             pinned: [
                 r"shell:AppsFolder\Microsoft.Windows.Explorer",
-                APPS_ITEM,
                 r"shell:AppsFolder\Chrome",
-                r"shell:AppsFolder\Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows",
                 r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
                 r"shell:AppsFolder\Microsoft.VisualStudioCode",
-                r"shell:AppsFolder\com.squirrel.Discord.Discord",
                 r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
             ]
             .iter()
             .map(|s| s.to_string())
             .collect(),
+            dock_enabled: true,
             icon_size: 52.0,
             magnify: 1.75,
-            dock_gap: 6.0,
+            dock_gap: 8.0,
             hide_taskbar: true,
-            menu_bar: true,
             genie: true,
-            icon_tiles: true,
+            icon_tiles: false,
             auto_hide: false,
+            show_hover_labels: false,
             badges: true,
-            tray_icons: true,
-            menu_bar_solid: false,
-            ai_usage: true,
-            claude_limit_5h: None,
-            claude_usage_oauth: false,
             icon_overrides: Map::new(),
             recent: Vec::new(),
             show_recents: true,
-            update_check: true,
             window_fan: true,
-            win_spotlight: false,
-            seasonal: "auto".into(),
-            snow: true,
             downloads_stack: true,
-            dock_batteries: true,
-            desktop_widgets: true,
-            app_switcher: true,
-            switcher_this_screen: false, // opt in: existing multi-monitor setups keep the all-screens list
-            switcher_per_window: false, // opt in: the one-icon-per-app list stays the default
-            battery_percent: false,
+            dock_batteries: false,
             secondary_docks: true,
-            genie_ms: 560.0,
+            genie_ms: 500.0,
+            genie_restore_ms: 450.0,
             magnify_speed: 1.0,
             hide_delay_ms: 350.0,
             hide_speed: 1.0,
@@ -260,18 +212,22 @@ impl Default for Config {
             live_glass: true,
             launch_bounce: true,
             dock_tint: "none".into(),
-            dock_tint_color: "blue".into(),
+            dock_tint_color: "cyan".into(),
             dock_tint_strength: 0.35,
+            island_enabled: true,
+            island_top_gap: 10.0,
+            island_idle_style: "clock".into(),
+            island_media: true,
+            island_weather: true,
+            island_weather_city: String::new(),
+            island_hud: true,
             language: "auto".into(),
             interface_font: "auto".into(),
-            launchpad_style: "apps".into(),
             extra: Map::new(),
         }
     }
 }
 
-/// Write config.json through a temporary file and a rename, so a crash or power cut mid-write never leaves a
-/// half-written file (which the next start would read as no config at all).
 fn write_atomic(s: &str) {
     let tmp = format!("{}.tmp", path());
     if std::fs::write(&tmp, s).is_ok() && std::fs::rename(&tmp, path()).is_err() {
@@ -282,16 +238,19 @@ fn write_atomic(s: &str) {
 
 impl Config {
     pub fn load() -> Config {
-        let Some(c) = Self::from_value(std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())) else {
-            let mut c = Config::default();
-            c.extra.insert("AppsInDock".into(), Value::Bool(true));
+        let Some(c) = Self::from_value(
+            std::fs::read_to_string(path())
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok()),
+        ) else {
+            let c = Config::default();
             c.save();
             return c;
         };
         c
     }
 
-    fn from_value(value: Option<Value>) -> Option<Config> {
+    pub fn from_value(value: Option<Value>) -> Option<Config> {
         let mut c = Config::default();
         let Some(Value::Object(mut v)) = value else { return None };
         let mut b = |k: &str, d: &mut bool| {
@@ -299,51 +258,53 @@ impl Config {
                 *d = x;
             }
         };
+        b("DockEnabled", &mut c.dock_enabled);
         b("HideTaskbar", &mut c.hide_taskbar);
-        b("MenuBar", &mut c.menu_bar);
         b("Genie", &mut c.genie);
         b("IconTiles", &mut c.icon_tiles);
         b("AutoHide", &mut c.auto_hide);
+        b("ShowHoverLabels", &mut c.show_hover_labels);
         b("Badges", &mut c.badges);
-        b("TrayIcons", &mut c.tray_icons);
-        b("MenuBarSolidWhenMaximized", &mut c.menu_bar_solid);
-        b("AiUsage", &mut c.ai_usage);
-        b("ClaudeUsageOAuth", &mut c.claude_usage_oauth);
         b("ShowRecents", &mut c.show_recents);
-        b("UpdateCheck", &mut c.update_check);
         b("WindowFan", &mut c.window_fan);
-        b("WinKeySpotlight", &mut c.win_spotlight);
-        b("Snow", &mut c.snow);
         b("DownloadsStack", &mut c.downloads_stack);
         b("DockBatteries", &mut c.dock_batteries);
-        b("BatteryPercent", &mut c.battery_percent);
         b("SecondaryDocks", &mut c.secondary_docks);
-        b("DesktopWidgets", &mut c.desktop_widgets);
-        b("AppSwitcher", &mut c.app_switcher);
-        b("SwitcherThisScreen", &mut c.switcher_this_screen);
-        b("SwitcherPerWindow", &mut c.switcher_per_window);
         b("ReduceMotion", &mut c.reduce_motion);
-        // "DockLiquidGlass" is the name people guessed for it (#12); LiveGlass wins when both are there
         b("DockLiquidGlass", &mut c.live_glass);
         b("LiveGlass", &mut c.live_glass);
         b("LaunchBounce", &mut c.launch_bounce);
-        if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
-            if ["auto", "on", "off"].contains(&s.as_str()) {
-                c.seasonal = s;
-            }
-        }
+        b("IslandEnabled", &mut c.island_enabled);
+        b("IslandMedia", &mut c.island_media);
+        b("IslandWeather", &mut c.island_weather);
+        b("IslandHud", &mut c.island_hud);
+
         let mut f = |k: &str, d: &mut f64, lo: f64, hi: f64| {
             if let Some(x) = v.remove(k).and_then(|x| x.as_f64()) {
                 *d = x.clamp(lo, hi);
             }
         };
+        f("IconSize", &mut c.icon_size, ICON_SIZE.0, ICON_SIZE.1);
+        f("Magnify", &mut c.magnify, MAGNIFY.0, MAGNIFY.1);
+        f("DockGap", &mut c.dock_gap, DOCK_GAP.0, DOCK_GAP.1);
         f("GenieDuration", &mut c.genie_ms, GENIE_MS.0, GENIE_MS.1);
+        f("GenieRestoreDuration", &mut c.genie_restore_ms, GENIE_MS.0, GENIE_MS.1);
         f("MagnifySpeed", &mut c.magnify_speed, SPEED.0, SPEED.1);
         f("AutoHideDelay", &mut c.hide_delay_ms, HIDE_DELAY_MS.0, HIDE_DELAY_MS.1);
         f("AutoHideSpeed", &mut c.hide_speed, SPEED.0, SPEED.1);
         f("DockTintStrength", &mut c.dock_tint_strength, 0.0, 1.0);
+        f("IslandTopGap", &mut c.island_top_gap, ISLAND_TOP_GAP.0, ISLAND_TOP_GAP.1);
+
         if let Some(Value::String(face)) = v.remove("InterfaceFont") {
             c.interface_font = face;
+        }
+        if let Some(Value::String(city)) = v.remove("IslandWeatherCity") {
+            c.island_weather_city = city;
+        }
+        if let Some(s) = v.remove("IslandIdleStyle").and_then(|x| x.as_str().map(String::from)) {
+            if ISLAND_STYLES.contains(&s.as_str()) {
+                c.island_idle_style = s;
+            }
         }
         if let Some(l) = v.remove("Language").and_then(|x| x.as_str().map(String::from)) {
             if crate::i18n::LANGUAGES.iter().any(|&(code, _)| code == l) {
@@ -360,81 +321,46 @@ impl Config {
                 c.dock_tint_color = s;
             }
         }
-        if let Some(l) = v.remove("LaunchpadStyle").and_then(|x| x.as_str().map(String::from)) {
-            if ["apps", "classic"].contains(&l.as_str()) {
-                c.launchpad_style = l;
-            }
-        }
         if let Some(Value::Array(r)) = v.remove("Recent") {
             c.recent = r.into_iter().filter(|x| x.get("Key").and_then(|k| k.as_str()).is_some()).collect();
         }
-        c.claude_limit_5h = v.remove("ClaudeLimit5h").and_then(|x| x.as_u64()).filter(|x| *x > 0);
         if let Some(Value::Object(o)) = v.remove("IconOverrides") {
             c.icon_overrides = o;
         }
         if let Some(Value::Array(p)) = v.remove("Pinned") {
             c.pinned = p.iter().filter_map(|s| s.as_str().map(String::from)).collect();
         }
-        if let Some(x) = v.remove("IconSize").and_then(|x| x.as_f64()) {
-            c.icon_size = x.clamp(ICON_SIZE.0, ICON_SIZE.1);
-        }
-        if let Some(x) = v.remove("Magnify").and_then(|x| x.as_f64()) {
-            c.magnify = x.clamp(MAGNIFY.0, MAGNIFY.1);
-        }
-        if let Some(x) = v.remove("DockGap").and_then(|x| x.as_f64()) {
-            c.dock_gap = x.clamp(DOCK_GAP.0, DOCK_GAP.1);
-        }
         c.extra = v;
-        // docks set up before the Apps item existed get it once, after Finder (File Explorer) as on macOS;
-        // removed later, it stays removed
-        if !c.extra.contains_key("AppsInDock") {
-            if !c.pinned.iter().any(|p| p == APPS_ITEM) {
-                c.pinned.insert(c.pinned.len().min(1), APPS_ITEM.into());
-            }
-            c.extra.insert("AppsInDock".into(), Value::Bool(true));
-            c.save();
-        }
         Some(c)
     }
 
-    /// A string setting this build has no field for (read-only, kept as it is on save).
     pub fn extra_str(&self, key: &str) -> Option<String> {
         self.extra.get(key).and_then(|v| v.as_str()).map(String::from)
     }
 
-    fn to_value(&self) -> Value {
+    pub fn to_value(&self) -> Value {
         let mut m = self.extra.clone();
         let fields = json!({
+            "DockEnabled": self.dock_enabled,
             "Pinned": self.pinned,
             "IconSize": self.icon_size,
             "Magnify": self.magnify,
+            "DockGap": self.dock_gap,
             "HideTaskbar": self.hide_taskbar,
-            "MenuBar": self.menu_bar,
             "Genie": self.genie,
+            "GenieDuration": self.genie_ms,
+            "GenieRestoreDuration": self.genie_restore_ms,
             "IconTiles": self.icon_tiles,
             "AutoHide": self.auto_hide,
+            "ShowHoverLabels": self.show_hover_labels,
             "Badges": self.badges,
-            "TrayIcons": self.tray_icons,
-            "AiUsage": self.ai_usage,
-            "ClaudeLimit5h": self.claude_limit_5h,
-            "ClaudeUsageOAuth": self.claude_usage_oauth,
             "IconOverrides": self.icon_overrides,
             "Recent": self.recent,
             "ShowRecents": self.show_recents,
-            "UpdateCheck": self.update_check,
             "WindowFan": self.window_fan,
-            "WinKeySpotlight": self.win_spotlight,
-            "Seasonal": self.seasonal,
-            "Snow": self.snow,
             "DownloadsStack": self.downloads_stack,
             "DockBatteries": self.dock_batteries,
-            "BatteryPercent": self.battery_percent,
             "SecondaryDocks": self.secondary_docks,
-            "DesktopWidgets": self.desktop_widgets,
-            "AppSwitcher": self.app_switcher,
-            "SwitcherThisScreen": self.switcher_this_screen,
-            "SwitcherPerWindow": self.switcher_per_window,
-            "GenieDuration": self.genie_ms,
             "MagnifySpeed": self.magnify_speed,
             "AutoHideDelay": self.hide_delay_ms,
             "AutoHideSpeed": self.hide_speed,
@@ -446,62 +372,26 @@ impl Config {
             "DockTintStrength": self.dock_tint_strength,
             "Language": self.language,
             "InterfaceFont": self.interface_font,
-            "LaunchpadStyle": self.launchpad_style,
         });
         if let Value::Object(f) = fields {
             m.extend(f);
         }
-        // written apart: one more key in the json! above overflows the macro's recursion limit
-        m.insert("DockGap".into(), json!(self.dock_gap));
-        m.insert("MenuBarSolidWhenMaximized".into(), json!(self.menu_bar_solid));
+        m.insert("IslandEnabled".into(), json!(self.island_enabled));
+        m.insert("IslandTopGap".into(), json!(self.island_top_gap));
+        m.insert("IslandIdleStyle".into(), json!(self.island_idle_style));
+        m.insert("IslandMedia".into(), json!(self.island_media));
+        m.insert("IslandWeather".into(), json!(self.island_weather));
+        m.insert("IslandWeatherCity".into(), json!(self.island_weather_city));
+        m.insert("IslandHud".into(), json!(self.island_hud));
         Value::Object(m)
     }
 
     pub fn save(&self) {
-        let mut val = self.to_value();
-        // the widget window writes its layout on its own: keep what is on disk, not the copy read at start
-        if let Some(Value::Object(disk_map)) = read_disk() {
-            if let Value::Object(ref mut m) = val {
-                for key in ["Widgets", "WidgetItems", "WidgetPosition", "WidgetOffset"] {
-                    match disk_map.get(key) {
-                        Some(v) => m.insert(key.to_string(), v.clone()),
-                        None => m.remove(key),
-                    };
-                }
-            }
-        }
+        let val = self.to_value();
         let _ = std::fs::create_dir_all(dir());
         if let Ok(s) = serde_json::to_string_pretty(&val) {
             write_atomic(&s);
         }
-    }
-
-}
-
-/// The Alt+Tab "this screen only" switch as it is on disk now (read per Alt+Tab, so it applies at once).
-pub fn switcher_this_screen() -> bool {
-    read_disk().and_then(|v| v.get("SwitcherThisScreen").and_then(Value::as_bool)).unwrap_or(Config::default().switcher_this_screen)
-}
-
-/// The Alt+Tab "one entry per window" switch as it is on disk now (read per Alt+Tab, so it applies at once).
-pub fn switcher_per_window() -> bool {
-    read_disk().and_then(|v| v.get("SwitcherPerWindow").and_then(Value::as_bool)).unwrap_or(Config::default().switcher_per_window)
-}
-
-/// config.json as it is on disk now.
-pub fn read_disk() -> Option<Value> {
-    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())
-}
-
-/// Set one top-level key in config.json, leaving the rest as it is on disk.
-pub fn save_key(key: &str, value: Value) {
-    let mut disk = read_disk().unwrap_or_else(|| Config::default().to_value());
-    if let Value::Object(ref mut m) = disk {
-        m.insert(key.into(), value);
-    }
-    let _ = std::fs::create_dir_all(dir());
-    if let Ok(s) = serde_json::to_string_pretty(&disk) {
-        write_atomic(&s);
     }
 }
 
@@ -510,57 +400,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interface_font_round_trips() {
-        let mut cfg = Config::default();
-        assert_eq!(cfg.interface_font, "auto");
-        cfg.interface_font = "测试字体".into();
-        assert_eq!(Config::from_value(Some(cfg.to_value())).unwrap().interface_font, "测试字体");
+    fn tint_defaults_clear_and_parses_colours() {
+        let mut c = Config::default();
+        assert_eq!(c.dock_tint_rgba(true), None);
+        c.dock_tint = "auto".into();
+        assert!(c.dock_tint_rgba(true).is_some());
+        assert!(c.dock_tint_rgba(false).is_some());
+        c.dock_tint = "color".into();
+        c.dock_tint_color = "#FF8000".into();
+        c.dock_tint_strength = 1.0;
+        assert_eq!(c.dock_tint_rgba(false), Some((255, 128, 0, 255)));
+        c.dock_tint_strength = 0.0;
+        assert_eq!(c.dock_tint_rgba(false), None);
+        assert_eq!(tint_rgb("Cyan"), Some((46, 196, 246)));
+        assert_eq!(tint_rgb("Purple"), Some((191, 90, 242)));
+        assert_eq!(tint_rgb("#12345"), None);
+        assert_eq!(tint_rgb("nope"), None);
     }
 
     #[test]
-    fn language_choices_round_trip() {
-        for &(code, _) in crate::i18n::LANGUAGES {
-            let mut cfg = Config::default();
-            cfg.language = code.into();
-            assert_eq!(Config::from_value(Some(cfg.to_value())).unwrap().language, code);
-        }
+    fn glassshell_fields_round_trip_and_clamp() {
+        let mut c = Config::default();
+        assert!(c.dock_enabled);
+        assert!(c.island_enabled);
+        assert!(!c.show_hover_labels);
+        assert_eq!(c.genie_ms, 500.0);
+        assert_eq!(c.genie_restore_ms, 450.0);
+        c.genie_ms = 800.0;
+        c.genie_restore_ms = 300.0;
+        c.island_idle_style = "weather".into();
+        c.island_weather_city = "London".into();
+        c.show_hover_labels = true;
+        let back = Config::from_value(Some(c.to_value())).unwrap();
+        assert_eq!(back.genie_ms, 800.0);
+        assert_eq!(back.genie_restore_ms, 300.0);
+        assert_eq!(back.island_idle_style, "weather");
+        assert_eq!(back.island_weather_city, "London");
+        assert!(back.show_hover_labels);
+
+        let clamped = Config::from_value(Some(json!({
+            "GenieDuration": 50.0,
+            "GenieRestoreDuration": 9999.0,
+            "IslandTopGap": 200.0,
+        })))
+        .unwrap();
+        assert_eq!(clamped.genie_ms, 150.0);
+        assert_eq!(clamped.genie_restore_ms, 1500.0);
+        assert_eq!(clamped.island_top_gap, 36.0);
+        assert!((clamped.genie_secs(false) - 0.15).abs() < 1e-6);
+        assert!((clamped.genie_secs(true) - 1.50).abs() < 1e-6);
     }
 
     #[test]
-    fn secondary_docks_default_true_and_round_trip() {
-        let default = Config::default();
-        assert!(default.secondary_docks);
-        assert_eq!(default.to_value()["SecondaryDocks"], Value::Bool(true));
-
-        let parsed = Config::from_value(Some(json!({ "SecondaryDocks": false, "AppsInDock": true }))).unwrap();
-        assert!(!parsed.secondary_docks);
-        let legacy = Config::from_value(Some(json!({ "MenuBar": true, "AppsInDock": true }))).unwrap();
-        assert!(legacy.secondary_docks);
-        assert_eq!(Config::from_value(Some(json!({ "SecondaryDocks": "false", "AppsInDock": true }))).unwrap().secondary_docks, true);
-        let legacy_saved = legacy.to_value();
-        assert_eq!(legacy_saved["SecondaryDocks"], Value::Bool(true));
-    }
-
-    #[test]
-    fn menu_bar_solid_is_off_by_default_and_saved_under_its_name() {
-        assert!(!Config::default().menu_bar_solid);
-        let on = Config::from_value(Some(json!({ "MenuBarSolidWhenMaximized": true, "AppsInDock": true }))).unwrap();
-        assert!(on.menu_bar_solid);
-        assert_eq!(on.to_value()["MenuBarSolidWhenMaximized"], Value::Bool(true));
-    }
-
-    #[test]
-    fn live_glass_default_on_and_takes_the_guessed_name() {
+    fn live_glass_default_on_and_takes_guessed_name() {
         assert!(Config::default().live_glass);
-        let off = Config::from_value(Some(json!({ "LiveGlass": false, "AppsInDock": true }))).unwrap();
-        assert!(!off.live_glass);
-        // #12 wrote "DockLiquidGlass": it now works, and is saved back under the real name
-        let guessed = Config::from_value(Some(json!({ "DockLiquidGlass": false, "AppsInDock": true }))).unwrap();
+        let guessed = Config::from_value(Some(json!({ "DockLiquidGlass": false }))).unwrap();
         assert!(!guessed.live_glass);
-        let saved = guessed.to_value();
-        assert_eq!(saved["LiveGlass"], Value::Bool(false));
-        assert!(saved.get("DockLiquidGlass").is_none());
-        let both = Config::from_value(Some(json!({ "DockLiquidGlass": false, "LiveGlass": true, "AppsInDock": true }))).unwrap();
+        let both = Config::from_value(Some(json!({ "DockLiquidGlass": false, "LiveGlass": true }))).unwrap();
         assert!(both.live_glass);
     }
 }

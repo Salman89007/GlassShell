@@ -552,7 +552,7 @@ impl Default for Eweadn {
 
 /// The last level read, kept across restarts: a sleeping mouse still shows where it was.
 fn last_path() -> String {
-    format!("{}\\MacDock\\batteries.json", std::env::var("LOCALAPPDATA").unwrap_or_default())
+    format!("{}\\batteries.json", crate::config::local_dir())
 }
 
 fn load_last() -> Option<Device> {
@@ -565,7 +565,7 @@ fn load_last() -> Option<Device> {
 
 fn save_last(d: &Device) {
     let v = serde_json::json!({ "Id": d.id, "Name": d.name, "Level": d.level });
-    let _ = std::fs::create_dir_all(format!("{}\\MacDock", std::env::var("LOCALAPPDATA").unwrap_or_default()));
+    let _ = std::fs::create_dir_all(crate::config::local_dir());
     let _ = std::fs::write(last_path(), v.to_string());
 }
 

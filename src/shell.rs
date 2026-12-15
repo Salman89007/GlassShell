@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Shell glue: app windows, process identity, display names, icons, launching and activation.
 //! A port of Shell.cs, same rules for which windows count as apps.
 
@@ -702,7 +703,7 @@ mod launch_fallback {
     #[test]
     #[ignore]
     fn unassociated_file_opens_in_notepad() {
-        let p = std::env::current_dir().unwrap().join("target").join("macdock_noassoc.zzqq");
+        let p = std::env::current_dir().unwrap().join("target").join("glassshell_noassoc.zzqq");
         std::fs::write(&p, "{}").unwrap();
         assert!(!super::has_handler(p.to_str().unwrap()));
         assert!(super::has_handler(r"C:\Windows\win.ini"));

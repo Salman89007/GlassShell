@@ -109,7 +109,7 @@ pub unsafe fn appbar_message(msg: u32, data: &mut APPBARDATA) -> usize {
     let Some((_, pid)) = shell_identity() else { return 0 };
     let mut owner = 0;
     if GetWindowThreadProcessId(receiver, Some(&mut owner)) == 0 { return 0; }
-    if owner != pid && !(owner == std::process::id() && crate::tray::owns_window(receiver)) { return 0; }
+    if owner != pid { return 0; }
     SHAppBarMessage(msg, data)
 }
 

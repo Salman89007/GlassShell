@@ -1,115 +1,76 @@
-# Pushing a tag like v0.1.1 builds macdock.exe and publishes it as a GitHub release.
-# Release notes are the version's section of CHANGELOG.md (tools/release-notes.ps1); the run stops early without one.
-name: Release
+name: Release GlassShell
 
 on:
   push:
-    tags: ["v*"]
-  # Manual run: build and sign only, no release. Used to check the SignPath setup with the test certificate.
+    tags:
+      - "glassshell-v*"
   workflow_dispatch:
-    inputs:
-      policy:
-        description: SignPath signing policy
-        default: test-signing
-        type: choice
-        options: [test-signing, release-signing]
 
 permissions:
   contents: write
-  # SignPath's connector checks this run and fetches its artifact with the job token (no SignPath GitHub App)
-  actions: read
 
 jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      # Same toolchain as the README: GNU target, no Visual Studio Build Tools, no vcruntime140.dll dependency.
-      - name: Install Rust (GNU)
-        shell: pwsh
-        run: |
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-          rustup default stable-x86_64-pc-windows-gnu
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check tag matches Cargo.toml version
-        if: github.event_name == 'push'
-        shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}".TrimStart('v')
-          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if ($tag -ne $ver) { throw "Tag v$tag does not match Cargo.toml version $ver" }
-          ./tools/release-notes.ps1 $tag | Out-Null # fails here, before the build, if CHANGELOG.md has no notes
+      - name: Run unit tests
+        run: cargo test --locked
 
-      - name: Build
+      - name: Build GlassShell.exe (release)
         run: cargo build --release --locked
 
-      # Code signing through SignPath Foundation (free for open source). Runs once the repository has the
-      # SIGNPATH_API_TOKEN secret and the SIGNPATH_ORGANIZATION_ID variable; until then releases stay unsigned.
-      # Each request waits for a manual approval on signpath.io, so approve it there after pushing the tag.
-      # Tag releases sign only once the repository variable SIGNPATH_RELEASE is 'on' (the release certificate is
-      # active); until then they ship unsigned. Manual runs always sign, to test the setup.
-      - name: Upload unsigned exe for signing
-        id: unsigned
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE == 'on') }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: macdock-unsigned
-          path: target/release/macdock.exe
-          if-no-files-found: error
-
-      - name: Sign with SignPath
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE == 'on') }}
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2 (pinned: it receives the API token)
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'MacDock' }}
-          signing-policy-slug: ${{ inputs.policy || vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed
-
-      - name: Use the signed exe
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE == 'on') }}
+      - name: Package release artifacts
         shell: pwsh
-        run: |
-          Copy-Item signed\macdock.exe target\release\macdock.exe -Force
-          $sig = Get-AuthenticodeSignature target\release\macdock.exe
-          # the test certificate is self-signed, so Windows does not trust its root: there a signature is enough
-          $test = '${{ inputs.policy || vars.SIGNPATH_POLICY_SLUG }}' -eq 'test-signing'
-          if (-not $sig.SignerCertificate) { throw "exe is not signed: $($sig.Status) $($sig.StatusMessage)" }
-          if (-not $test -and $sig.Status -ne 'Valid') { throw "signed exe is not valid: $($sig.Status) $($sig.StatusMessage)" }
-          "Signed by $($sig.SignerCertificate.Subject)"
-
-      - name: Checksum
-        shell: pwsh
-        run: |
-          $hash = (Get-FileHash target\release\macdock.exe -Algorithm SHA256).Hash.ToLower()
-          # LF line ending, so `sha256sum -c` reads it.
-          [IO.File]::WriteAllText("$PWD\target\release\macdock.exe.sha256", "$hash  macdock.exe`n")
-
-      - name: Keep the signed exe (manual run)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: macdock-${{ inputs.policy }}
-          path: |
-            target/release/macdock.exe
-            target/release/macdock.exe.sha256
-
-      - name: Publish release
-        if: github.event_name == 'push'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          ./tools/release-notes.ps1 $tag | Set-Content -Encoding utf8 notes.md
-          gh release create $tag `
-            target\release\macdock.exe target\release\macdock.exe.sha256 `
-            --title "MacDock $($tag.TrimStart('v'))" `
-            --notes-file notes.md
+          if (-not $tag -or $tag -eq "glassshell-v2") { $tag = "glassshell-v0.3.0" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\GlassShell.exe dist\GlassShell.exe
+          Copy-Item LICENSE dist\LICENSE
+          Copy-Item THIRD_PARTY_NOTICES.md dist\THIRD_PARTY_NOTICES.md
+          Copy-Item README.md dist\README.md
+          Compress-Archive -Path dist\GlassShell.exe, dist\LICENSE, dist\THIRD_PARTY_NOTICES.md, dist\README.md -DestinationPath "dist\$tag-win64-portable.zip" -Force
+          $h1 = (Get-FileHash dist\GlassShell.exe -Algorithm SHA256).Hash.ToLower()
+          $h2 = (Get-FileHash "dist\$tag-win64-portable.zip" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$h1  GlassShell.exe"
+            "$h2  $tag-win64-portable.zip"
+          ) | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
+          Get-ChildItem dist
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/glassshell-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "GlassShell ${{ github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            ## GlassShell (${{ github.ref_name }})
+
+            Standalone native Win32/D3D11 Liquid Glass desktop shell for Windows 11 (~1.5 MB).
+
+            ### Highlights
+            - **GlassShell Control Center** — custom Windows 11/12 Liquid Glass UI for live customization (Overview, Dock, Dynamic Island, Appearance, Animations, Safety).
+            - **Liquid Glass Dock + GPU Genie** — hardware-accelerated Direct3D 11 / DirectComposition minimize & restore animations, live glass refraction, magnification, auto-hide, and taskbar replacement.
+            - **Dynamic Island** — top-center morphing Liquid Glass pill with live Windows SMTC media controls (Chrome, Spotify, etc.), Open-Meteo weather, and Volume HUD.
+            - **Drive Installer** — click **Install to Drive…** in Control Center or run `GlassShell.exe --install` to install onto any drive/folder with Start Menu & Desktop shortcuts and clean `--uninstall`.
+            - **Safety & Recovery** — `Ctrl+Alt+Shift+R` global kill switch, out-of-process `--guard` crash watchdog, and `GlassShell.exe --restore` always restore the Windows taskbar, work area, and stock minimize animation.
+
+            ### Quick Start
+            1. Download **`GlassShell.exe`** (single standalone executable — no extra files required).
+            2. Run **`GlassShell.exe`** to open GlassShell Control Center + Dock + Dynamic Island, or run **`GlassShell.exe --install`** to install it onto any drive.
+            3. Press **`Ctrl+Alt+Shift+R`** or run **`GlassShell.exe --restore`** anytime to restore the stock Windows taskbar.
+
+            ---
+            *Dock & GPU Genie engine adapted from [MacDock](https://github.com/GodrezJr2/MacDock) by GodrezJr2 (Jayson Christopher Lim) under the MIT License.*
+          files: |
+            dist/GlassShell.exe
+            dist/${{ github.ref_name }}-win64-portable.zip
+            dist/SHA256SUMS.txt

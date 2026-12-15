@@ -128,7 +128,7 @@ fn write_report(thread: HANDLE) {
     let mut class = [0u16; 128];
     let cl = if target != 0 { (unsafe { GetClassNameW(HWND(target as *mut _), &mut class) }) as usize } else { 0 };
     let mut s = format!(
-        "MacDock {} stopped answering for 2 s at {}\nUI loop: {} (detail {detail:#x}, window {target:#x} {})\n",
+        "GlassShell {} stopped answering for 2 s at {}\nUI loop: {} (detail {detail:#x}, window {target:#x} {})\n",
         env!("CARGO_PKG_VERSION"),
         crate::hang::now(),
         NAMES.get(phase).copied().unwrap_or("?"),
@@ -193,7 +193,7 @@ pub fn report_threads(what: &str, threads: &[(&'static str, u32)]) {
     let what = what.to_string();
     let threads = threads.to_vec();
     let _ = std::thread::Builder::new().name("hang-report".into()).spawn(move || {
-        let mut s = format!("MacDock {} at {}: {what}\n", env!("CARGO_PKG_VERSION"), crate::hang::now());
+        let mut s = format!("GlassShell {} at {}: {what}\n", env!("CARGO_PKG_VERSION"), crate::hang::now());
         for (name, tid) in threads {
             s += &thread_samples(name, tid, 2);
         }

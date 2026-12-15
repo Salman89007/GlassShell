@@ -1,4 +1,6 @@
 target/
+data/
+.agents/plugins/superpowers/
 testenv/
 .acl-recovery/
 .claude/

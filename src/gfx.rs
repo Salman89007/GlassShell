@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Drawing helpers: the layered-window surface, rounded rects, the wallpaper frost and GDI text masks.
 //! Everything is premultiplied BGRA, the layout UpdateLayeredWindow wants, so tiny-skia renders straight
 //! into the DIB with no copy. Colours are given as (b, g, r, a) for that reason.

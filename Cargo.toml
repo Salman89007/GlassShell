@@ -1,10 +1,14 @@
 [package]
-name = "macdock"
-version = "0.8.0"
+name = "glassshell"
+version = "0.3.0"
 edition = "2021"
-description = "A macOS-style dock and menu bar for Windows 11"
+description = "GlassShell - Liquid Glass desktop shell for Windows 11 (forked from MacDock)"
 license = "MIT"
-repository = "https://github.com/GodrezJr2/MacDock"
+repository = "https://github.com/Salman89007/GlassShell"
+
+[[bin]]
+name = "GlassShell"
+path = "src/main.rs"
 
 [dependencies]
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
@@ -90,6 +94,3 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
-
-[build-dependencies]
-embed-manifest = "1.4"

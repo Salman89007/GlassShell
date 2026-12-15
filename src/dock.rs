@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, ABE_BOTTOM, ABM_NEW, ABM_QUE
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::badges;
-use crate::config::{Config, APPS_ITEM};
+use crate::config::Config;
 use crate::gfx::{self, Font, Surface};
 use crate::menu::{self, Anchor, Entry};
 use crate::shell::{self, eq_ic, AppWindow, Shell};
@@ -41,8 +41,6 @@ const TIMER_BACKDROP_RECHECK: usize = 6;
 const TIMER_WALLPAPER: usize = 7;
 /// after a wallpaper change: look again while the new one fades in
 const TIMER_WALLPAPER_SETTLE: usize = 8;
-/// Christmas: a step of the brushed-off snow growing back
-const TIMER_SNOW: usize = 9;
 /// changes behind the plate (video, a window dragged) repaint at most this often; hover and magnify stay at full rate
 const BACKDROP_FPS: f64 = 30.0;
 const ABN_POSCHANGED: usize = 1;
@@ -99,7 +97,6 @@ pub enum Act {
     /// restore these minimized windows (back to front) and bring `front` forward
     Restore { front: HWND, minimized: Vec<HWND> },
     OpenSettings,
-    OpenLaunchpad,
 }
 
 thread_local! {
@@ -142,7 +139,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             TIMER_TOASTS => ev(h, DockEv::Toasts),
             TIMER_WALLPAPER => ev(h, DockEv::WallpaperCheck),
             TIMER_WALLPAPER_SETTLE => ev(h, DockEv::WallpaperSettle),
-            TIMER_SNOW => ev(h, DockEv::Wake),
             TIMER_BACKDROP_RECHECK => {
                 let _ = KillTimer(h, TIMER_BACKDROP_RECHECK);
                 ev(h, DockEv::BackdropRecheck);
@@ -164,6 +160,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         crate::backdrop::WM_BACKDROP if w.0 == 2 => ev(h, DockEv::BackdropReady),
         crate::backdrop::WM_BACKDROP => ev(h, DockEv::Backdrop(w.0 == 1)),
         crate::fan::WM_FAN_PICK => ev(h, DockEv::FanPick(w.0 as isize)),
+        WM_HOTKEY if w.0 as i32 == crate::guard::HOTKEY_RESTORE => push(Ev::KillSwitch),
+        m if m == crate::guard::WM_GLASSSHELL_OPEN_UI => push(Ev::OpenControlCenter),
+        m if m == crate::guard::WM_GLASSSHELL_QUIT => push(Ev::AppQuit),
         // the session is ending and we may not get another chance: put the taskbar back now
         WM_ENDSESSION if w.0 != 0 => {
             taskbar::restore(false);
@@ -186,7 +185,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 pub fn create_window() -> HWND {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap();
-        let class = w!("MacDockRs");
+        let class = w!("GlassShellDock");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
@@ -197,7 +196,7 @@ pub fn create_window() -> HWND {
         RegisterClassW(&wc);
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            class, w!("MacDock"), WS_POPUP, 0, 0, 1, 1, HWND::default(), HMENU::default(), hinst, None,
+            class, w!("GlassShell"), WS_POPUP, 0, 0, 1, 1, HWND::default(), HMENU::default(), hinst, None,
         )
         .unwrap()
     }
@@ -285,46 +284,6 @@ impl Item {
 
 }
 
-/// The Apps icon, drawn: nine coloured squares on a light tile, the way macOS 26 draws it. A full square at
-/// 256 px, which `tile::make` shapes and shadows like every other icon.
-fn apps_icon() -> Option<Pixmap> {
-    let n = 256.0;
-    let mut pm = Pixmap::new(256, 256)?;
-    let mut bg = Paint::default();
-    bg.shader = LinearGradient::new(
-        Point::from_xy(0.0, 0.0),
-        Point::from_xy(0.0, n),
-        vec![GradientStop::new(0.0, Color::from_rgba8(0xFD, 0xFD, 0xFE, 255)), GradientStop::new(1.0, Color::from_rgba8(0xD6, 0xDA, 0xE2, 255))],
-        SpreadMode::Pad,
-        Transform::identity(),
-    )?;
-    pm.fill_rect(Rect::from_xywh(0.0, 0.0, n, n)?, &bg, Transform::identity(), None);
-    const COLOURS: [(u8, u8, u8); 9] = [
-        (0xFF, 0x45, 0x3A), (0xFF, 0x9F, 0x0A), (0xFF, 0xD6, 0x0A),
-        (0x30, 0xD1, 0x58), (0x40, 0xC8, 0xE0), (0x0A, 0x84, 0xFF),
-        (0x5E, 0x5C, 0xE6), (0xBF, 0x5A, 0xF2), (0xFF, 0x37, 0x5F),
-    ];
-    let (size, gap) = (50.0, 17.0);
-    let start = (n - (3.0 * size + 2.0 * gap)) / 2.0;
-    for (k, &(r, g, b)) in COLOURS.iter().enumerate() {
-        let (x, y) = (start + (k % 3) as f32 * (size + gap), start + (k / 3) as f32 * (size + gap));
-        let Some(path) = gfx::rrect(x, y, size, size, 14.0) else { continue };
-        let mut p = Paint::default();
-        p.anti_alias = true;
-        // a little lighter at the top, like a lit glass chip (pixels are BGRA here, as Windows hands icons over)
-        let lift = |c: u8| c.saturating_add(((255 - c) as f32 * 0.22) as u8);
-        p.shader = LinearGradient::new(
-            Point::from_xy(0.0, y),
-            Point::from_xy(0.0, y + size),
-            vec![GradientStop::new(0.0, Color::from_rgba8(lift(b), lift(g), lift(r), 255)), GradientStop::new(1.0, Color::from_rgba8(b, g, r, 255))],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )?;
-        pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
-    }
-    Some(pm)
-}
-
 /// Squirrel apps are pinned through …\App\Update.exe while their windows belong to …\App\app-1.2.3\App.exe:
 /// the launcher's folder owns everything below it (same rule as DockItem.LauncherOf).
 fn best_pinned_match(items: &[Item], w: &AppWindow) -> Option<usize> {
@@ -364,6 +323,7 @@ pub fn approach(v: f64, target: f64, k: f64) -> f64 {
 }
 
 /// Primary screen size in DIPs and its scale. Read fresh each time: monitors come and go.
+#[allow(dead_code)]
 pub fn primary_screen() -> (f64, f64, f64) {
     Display::primary().dimensions()
 }
@@ -442,8 +402,6 @@ pub struct Dock {
     toast_job: Option<Arc<Mutex<Option<Vec<(String, i64)>>>>>,
     /// the item the pointer rests on, since when, and whether its window fan was opened this time
     fan_hover: Option<(String, Instant, bool)>,
-    /// Christmas: the snow lying on the plate, brushed off by the pointer
-    snow: crate::dock_snow::Pile,
     /// the device list generation and icon px the batteries tile was last drawn for
     batt_drawn: (u64, u32),
     /// The Trash and Downloads tiles as the shell worker last resolved them (see shell_tiles), and its generation.
@@ -491,7 +449,7 @@ impl Dock {
             hide: 0.0, peek_until: now, last_near: now,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
             last_app: unsafe { GetForegroundWindow() },
-            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
+            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, batt_drawn: (u64::MAX, 0), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
         }
     }
 
@@ -582,12 +540,12 @@ impl Dock {
     }
 
     pub fn ensure_reservation(&mut self) {
-        if self.reserved.is_none() && !self.cfg.auto_hide {
+        if self.cfg.dock_enabled && self.reserved.is_none() && !self.cfg.auto_hide {
             self.reserve();
         }
     }
 
-    fn unreserve(&mut self) {
+    pub fn unreserve(&mut self) {
         if self.appbar {
             let mut d = self.appbar_data();
             unsafe {
@@ -647,6 +605,22 @@ impl Dock {
             self.wake();
         }
         if (&old.dock_tint, &old.dock_tint_color, old.dock_tint_strength) != (&self.cfg.dock_tint, &self.cfg.dock_tint_color, self.cfg.dock_tint_strength) {
+            self.drawn.clear();
+            self.wake();
+        }
+        if old.dock_enabled != self.cfg.dock_enabled {
+            if self.cfg.dock_enabled {
+                self.set_fullscreen_hidden(false);
+                if !self.cfg.auto_hide {
+                    self.reserve();
+                }
+            } else {
+                self.unreserve();
+                self.set_fullscreen_hidden(true);
+            }
+        }
+        if old.show_hover_labels != self.cfg.show_hover_labels {
+            self.label_alpha = 0.0;
             self.drawn.clear();
             self.wake();
         }
@@ -847,9 +821,6 @@ impl Dock {
 
     fn app_icon_uncached(&self, key: &str, spec: &str, exe: Option<&str>) -> Option<Rc<Pixmap>> {
         let px = self.icon_px();
-        if spec == APPS_ITEM && !self.cfg.icon_overrides.contains_key(key) {
-            return apps_icon().and_then(|raw| tile::make(&raw, px)).map(Rc::new);
-        }
         // a picked icon is drawn as it is (already shaped, e.g. a macOS-style PNG), only trimmed and fitted
         if let Some(path) = self.cfg.icon_overrides.get(key).and_then(|v| v.as_str()) {
             let lower = path.to_lowercase();
@@ -876,11 +847,6 @@ impl Dock {
         let key = format!("pin:{}", spec.to_lowercase());
         let mut it = Item::new(key.clone(), String::new(), None, 1.0);
         it.launch = Some(spec.to_string());
-        if spec == APPS_ITEM {
-            it.name = "Apps".to_string();
-            it.icon = self.app_icon(&key, spec, None);
-            return it;
-        }
         const APPS: &str = "shell:AppsFolder\\";
         if spec.len() > APPS.len() && spec.is_char_boundary(APPS.len()) && eq_ic(&spec[..APPS.len()], APPS) {
             let aumid = spec[APPS.len()..].to_string();
@@ -1343,9 +1309,6 @@ impl Dock {
             self.batteries_menu(i);
             return None;
         }
-        if it.launch.as_deref() == Some(APPS_ITEM) {
-            return Some(Act::OpenLaunchpad);
-        }
         let it = &mut self.items[i];
         if !it.running() {
             let l = it.launch.clone()?;
@@ -1390,6 +1353,7 @@ impl Dock {
     }
 
     /// Keep an app (shell:AppsFolder\… or a path) in the dock, at the end of the pinned ones.
+    #[allow(dead_code)]
     pub fn pin(&mut self, spec: &str) {
         if self.cfg.pinned.iter().any(|p| eq_ic(p, spec)) {
             return;
@@ -1423,7 +1387,6 @@ impl Dock {
             Hide,
             QuitDock,
             Settings,
-            Launchpad,
             OpenTrash,
             EmptyTrash,
             Activate(HWND),
@@ -1458,12 +1421,9 @@ impl Dock {
                 add(Entry::item("Show Downloads Stack").checked(self.cfg.downloads_stack), Some(Do::ToggleStack));
                 add(Entry::item("Show Batteries").checked(self.cfg.dock_batteries), Some(Do::ToggleBatteries));
                 add(Entry::Sep, None);
-                add(Entry::item("Launchpad"), Some(Do::Launchpad));
-                add(Entry::item("Dock Settings…"), Some(Do::Settings));
-                if !self.cfg.menu_bar {
-                    add(Entry::Sep, None);
-                    add(Entry::item("Quit MacDock"), Some(Do::QuitDock));
-                }
+                add(Entry::item("GlassShell Control Center…"), Some(Do::Settings));
+                add(Entry::Sep, None);
+                add(Entry::item("Quit GlassShell"), Some(Do::QuitDock));
                 anchor = Anchor::Point(p.x, p.y);
             }
             Some(i) => {
@@ -1477,13 +1437,6 @@ impl Dock {
                 } else if it.trash {
                     add(Entry::item("Open"), Some(Do::OpenTrash));
                     add(Entry::item("Empty Recycle Bin"), Some(Do::EmptyTrash));
-                } else if it.launch.as_deref() == Some(APPS_ITEM) {
-                    add(Entry::item("Open"), Some(Do::Launch));
-                    add(Entry::Sep, None);
-                    add(Entry::item("MacDock Settings…"), Some(Do::Settings));
-                    if it.pinned() {
-                        add(Entry::item("Remove from Dock"), Some(Do::Unpin));
-                    }
                 } else {
                     for w in it.wins.iter().take(12) {
                         let t: String = if w.title.chars().count() > 48 { w.title.chars().take(47).chain(Some('…')).collect() } else { w.title.clone() };
@@ -1531,7 +1484,6 @@ impl Dock {
             Do::Hide => self.set_auto_hide(!self.cfg.auto_hide),
             Do::QuitDock => return Some(Act::Quit),
             Do::Settings => return Some(Act::OpenSettings),
-            Do::Launchpad => return Some(Act::OpenLaunchpad),
             Do::OpenTrash => shell::launch(TRASH),
             Do::EmptyTrash => {
                 unsafe {
@@ -1542,9 +1494,6 @@ impl Dock {
             }
             Do::Activate(h) => shell::activate(h),
             Do::Launch => {
-                if self.items[i].launch.as_deref() == Some(APPS_ITEM) {
-                    return Some(Act::OpenLaunchpad);
-                }
                 if let Some(l) = self.items[i].launch.clone() {
                     shell::launch(&l);
                 }
@@ -1667,7 +1616,7 @@ impl Dock {
             crate::dropfiles::recycle(files);
             return;
         }
-        if it.stack || it.batteries || it.launch.as_deref() == Some(APPS_ITEM) {
+        if it.stack || it.batteries {
             return;
         }
         let aumid = it.aumid.clone().or_else(|| {
@@ -1901,32 +1850,7 @@ impl Dock {
         }
 
         self.fan_tick(plate_bottom);
-        if self.cfg.festive() && self.cfg.snow {
-            let p = crate::dock_snow::Plate { left: self.plate_left as f32, top: plate_top as f32, width: self.plate_w as f32, radius: RADIUS as f32 };
-            let near = mx >= self.plate_left - 24.0 && mx <= self.plate_left + self.plate_w + 24.0 && my >= plate_top - 40.0 && my <= self.win_h + 2.0;
-            if near && self.hide < 0.5 && !self.dragging && self.pressed.is_none() {
-                self.snow.brush(mx as f32, my as f32, p);
-            } else {
-                self.snow.pointer_left();
-            }
-            self.snow.step(dt as f32, self.win_h as f32, now);
-            if self.snow.falling() {
-                settled = false;
-            }
-        }
-        // growing back runs on a slow timer, so the dock can sleep in between
-        let grow = self.cfg.festive() && self.cfg.snow && self.snow.growing();
-        if grow != self.snow.timer {
-            self.snow.timer = grow;
-            unsafe {
-                if grow {
-                    SetTimer(self.hwnd, TIMER_SNOW, crate::dock_snow::GROW_MS, None);
-                } else {
-                    let _ = KillTimer(self.hwnd, TIMER_SNOW);
-                }
-            }
-        }
-        let want = if self.hovered.is_some() && !self.menu_up && !crate::fan::is_open() { 1.0 } else { 0.0 };
+        let want = if self.cfg.show_hover_labels && self.hovered.is_some() && !self.menu_up && !crate::fan::is_open() { 1.0 } else { 0.0 };
         self.label_alpha = approach(self.label_alpha, want, 1.0 - (-dt * 22.0).exp());
         if self.label_alpha != want {
             settled = false;
@@ -2007,7 +1931,6 @@ impl Dock {
                 it.badge_text.as_ref().map_or(0, |t| t.1.data().as_ptr() as u64),
             ]);
         }
-        k.push(self.snow.gen);
         k.push(self.backdrop_gen); // last: a frame differing only here redraws just the glass
         k
     }
@@ -2034,7 +1957,7 @@ impl Dock {
         // Cache the filtered label while the same icon is hovered.
         if let Some(i) = self.hovered {
             let item = &self.items[i];
-            let name = if item.key == "trash" || item.key == "downloads" || item.launch.as_deref() == Some(APPS_ITEM) {
+            let name = if item.key == "trash" || item.key == "downloads" {
                 crate::i18n::t(&item.name)
             } else {
                 &item.name
@@ -2218,10 +2141,6 @@ impl Dock {
                 paint.shader = g;
                 pm.stroke_path(&rim, &paint, &hair, base, None);
             }
-            if self.cfg.festive() && self.cfg.snow {
-                // Christmas: snow lying along the top of the dock (the pointer brushes it off)
-                self.snow.draw(&mut pm, base, crate::dock_snow::Plate { left: pl, top: pt, width: pwid, radius: RADIUS as f32 }, !self.system_dark);
-            }
         }
         for &sx in &self.seps {
             if let Some(r) = Rect::from_xywh(sx as f32, pt + 11.0, 1.0, phgt - 22.0) {
@@ -2243,7 +2162,6 @@ impl Dock {
             v
         };
         let mut badges_to_draw = Vec::new();
-        let festive = self.cfg.festive();
         for &idx in &order {
             let it = &self.items[idx];
             if it.size < 0.5 {
@@ -2280,11 +2198,7 @@ impl Dock {
                 if let Some(c) = PathBuilder::from_circle((ix + it.size / 2.0) as f32, (plate_bottom - 3.5) as f32, 2.2) {
                     let mut paint = Paint::default();
                     paint.anti_alias = true;
-                    if festive {
-                        // Christmas: fairy lights in red, green and gold along the dock (BGRA)
-                        let (b, g, r) = [(0x3A, 0x3A, 0xE8), (0x58, 0xB8, 0x2E), (0x40, 0xC4, 0xF5)][idx % 3];
-                        paint.set_color(Color::from_rgba8(b, g, r, (0xF0 as f64 * a) as u8));
-                    } else if it.dot_dark {
+                    if it.dot_dark {
                         paint.set_color(Color::from_rgba8(0x22, 0x1C, 0x1C, (0xC0 as f64 * a) as u8));
                     } else {
                         paint.set_color(Color::from_rgba8(0xF2, 0xF2, 0xF2, (0xE0 as f64 * a) as u8));
@@ -2349,10 +2263,6 @@ impl Dock {
                 let tf = Transform::from_translate(((lx + 11.0) * dpi).round() as f32, ((ly + 5.0 + slide) * dpi).round() as f32);
                 pm.draw_pixmap(0, 0, txt.as_ref(), &PixmapPaint { opacity: la as f32, ..Default::default() }, tf, None);
             }
-        }
-
-        if self.cfg.festive() && self.cfg.snow {
-            self.snow.draw_flakes(&mut pm, base, self.win_h as f32, !self.system_dark);
         }
         }
         if let Some(o) = &over {
@@ -2748,17 +2658,5 @@ fn tell_wallpaper_changed(me: HWND) {
     }
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(me.0 as isize));
-    }
-}
-
-#[cfg(test)]
-mod apps_icon_tests {
-    /// The drawn Apps icon as the dock shows it: target/apps_icon.png
-    #[test]
-    #[ignore]
-    fn apps_icon_snapshot() {
-        let t = crate::tile::make(&super::apps_icon().unwrap(), 128).unwrap();
-        let path = format!(r"{}\target\apps_icon.png", env!("CARGO_MANIFEST_DIR"));
-        assert!(crate::gfx::save_png(&path, t.width(), t.height(), t.data()));
     }
 }
