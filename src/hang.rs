@@ -6,16 +6,14 @@
 
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU8, Ordering::Relaxed};
 use std::time::Duration;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, LPARAM, WPARAM};
-use windows::Win32::System::Diagnostics::Debug::{
-    GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, CONTEXT, CONTEXT_FULL_AMD64, UNW_FLAG_NHANDLER,
-};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_TIMEOUT, HANDLE, HMODULE, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Diagnostics::Debug::{GetThreadContext, CONTEXT, CONTEXT_CONTROL_AMD64};
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
-    THREAD_SUSPEND_RESUME,
+    GetCurrentProcessId, GetCurrentThreadId, GetProcessIdOfThread, OpenThread, ResumeThread,
+    SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, SendMessageTimeoutW, SMTO_NORMAL, WM_NULL};
 
@@ -56,13 +54,16 @@ pub fn watch(main: HWND) {
                 logged = false; // answering again
                 continue;
             }
+            // Only log genuine timeouts; destroyed HWND during shutdown returns ERROR_INVALID_WINDOW_HANDLE.
+            if unsafe { GetLastError() } != ERROR_TIMEOUT {
+                break;
+            }
             if logged {
                 continue; // one report per hang
             }
             logged = true;
             write_report(thread);
         }
-        #[allow(unreachable_code)]
         unsafe {
             let _ = CloseHandle(thread);
         }
@@ -72,7 +73,8 @@ pub fn watch(main: HWND) {
 #[repr(C, align(16))]
 struct Ctx(CONTEXT);
 
-/// Return addresses of the suspended thread, innermost first. Nothing here allocates: the thread may hold the heap lock.
+/// Sample the suspended thread's instruction pointer without calling loader-lock APIs
+/// (`RtlLookupFunctionEntry`) or dereferencing arbitrary stack pointers while suspended.
 fn sample(thread: HANDLE, out: &mut [u64; 40]) -> usize {
     let mut n = 0;
     unsafe {
@@ -80,26 +82,10 @@ fn sample(thread: HANDLE, out: &mut [u64; 40]) -> usize {
             return 0;
         }
         let mut c: Ctx = std::mem::zeroed();
-        c.0.ContextFlags = CONTEXT_FULL_AMD64;
-        if GetThreadContext(thread, &mut c.0).is_ok() {
-            while n < out.len() && c.0.Rip != 0 {
-                out[n] = c.0.Rip;
-                n += 1;
-                let mut base = 0u64;
-                let f = RtlLookupFunctionEntry(c.0.Rip, &mut base, None);
-                if f.is_null() {
-                    // a leaf function: the return address is on top of the stack
-                    if c.0.Rsp == 0 {
-                        break;
-                    }
-                    c.0.Rip = *(c.0.Rsp as *const u64);
-                    c.0.Rsp += 8;
-                } else {
-                    let mut data = std::ptr::null_mut();
-                    let mut frame = 0u64;
-                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.0.Rip, f, &mut c.0, &mut data, &mut frame, None);
-                }
-            }
+        c.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+        if GetThreadContext(thread, &mut c.0).is_ok() && c.0.Rip != 0 {
+            out[0] = c.0.Rip;
+            n = 1;
         }
         ResumeThread(thread);
     }
@@ -170,6 +156,13 @@ fn thread_samples(name: &str, tid: u32, n: usize) -> String {
     let Ok(h) = (unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, false, tid) }) else {
         return String::new(); // ended
     };
+    // Guard against OS TID reuse in another process.
+    if unsafe { GetProcessIdOfThread(h) != GetCurrentProcessId() } {
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+        return String::new();
+    }
     let mut s = String::new();
     for i in 0..n {
         if i > 0 {

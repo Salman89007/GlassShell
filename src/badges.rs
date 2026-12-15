@@ -5,8 +5,10 @@
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::sync::OnceLock;
 
 use windows::core::{s, w};
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 /// "(12) Inbox" → 12; "(99+) Chats" → 99.
@@ -35,8 +37,14 @@ type Finalize = unsafe extern "C" fn(*mut c_void) -> c_int;
 type ColText = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char;
 type ColI64 = unsafe extern "C" fn(*mut c_void, c_int) -> i64;
 
+fn sqlite_lib() -> Option<HMODULE> {
+    static LIB: OnceLock<Option<isize>> = OnceLock::new();
+    let ptr = *LIB.get_or_init(|| unsafe { LoadLibraryW(w!("winsqlite3.dll")).ok().map(|h| h.0 as isize) });
+    ptr.map(|p| HMODULE(p as *mut _))
+}
+
 /// App id (AUMID) and arrival time (FILETIME UTC) of every toast in the Action Center.
-/// winsqlite3.dll ships with Windows; loaded at run time so the build needs no import library.
+/// winsqlite3.dll ships with Windows; loaded once at run time so the build needs no import library.
 pub fn toasts() -> Vec<(String, i64)> {
     let mut list = Vec::new();
     let db_path = format!("{}\\Microsoft\\Windows\\Notifications\\wpndatabase.db", std::env::var("LOCALAPPDATA").unwrap_or_default());
@@ -44,7 +52,7 @@ pub fn toasts() -> Vec<(String, i64)> {
         return list;
     }
     unsafe {
-        let Ok(lib) = LoadLibraryW(w!("winsqlite3.dll")) else { return list };
+        let Some(lib) = sqlite_lib() else { return list };
         macro_rules! f {
             ($name:expr, $t:ty) => {
                 match GetProcAddress(lib, $name) {

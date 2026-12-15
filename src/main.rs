@@ -42,17 +42,21 @@ use dock::{Act, Dock, DockEv};
 use island::{Island, IslandEv};
 use sys_tray::{SysTray, TrayAct};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, ReleaseMutex, TerminateProcess,
+};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    IsIconic, IsWindowVisible, MessageBoxW, PeekMessageW, SetWindowLongPtrW, TranslateMessage,
-    GWL_EXSTYLE, GWL_STYLE, MB_ICONWARNING, MB_OK, MSG, PM_REMOVE, WM_QUIT, WS_CAPTION,
-    WS_EX_NOACTIVATE,
+    DestroyWindow, DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, MessageBoxW, PeekMessageW,
+    SetWindowLongPtrW, TranslateMessage, GWL_EXSTYLE, GWL_STYLE, MB_ICONWARNING, MB_OK, MSG,
+    PM_REMOVE, WM_QUIT, WS_CAPTION, WS_EX_NOACTIVATE,
 };
 
 pub enum Ev {
@@ -90,7 +94,23 @@ thread_local! {
 }
 
 pub fn push(e: Ev) {
-    QUEUE.with(|q| q.borrow_mut().push_back(e));
+    QUEUE.with(|q| {
+        let mut q = q.borrow_mut();
+        // Coalesce redundant periodic timer events so modal dialogs (menus, color/folder pickers)
+        // never flood the queue with hundreds of backlogged refresh/poll ticks.
+        let dup = match &e {
+            Ev::Dock(h, DockEv::Refresh) => q.iter().any(|x| matches!(x, Ev::Dock(xh, DockEv::Refresh) if xh == h)),
+            Ev::Dock(h, DockEv::Edge) => q.iter().any(|x| matches!(x, Ev::Dock(xh, DockEv::Edge) if xh == h)),
+            Ev::Dock(h, DockEv::Toasts) => q.iter().any(|x| matches!(x, Ev::Dock(xh, DockEv::Toasts) if xh == h)),
+            Ev::Dock(h, DockEv::Wake) => q.iter().any(|x| matches!(x, Ev::Dock(xh, DockEv::Wake) if xh == h)),
+            Ev::Dock(h, DockEv::BackdropRecheck) => q.iter().any(|x| matches!(x, Ev::Dock(xh, DockEv::BackdropRecheck) if xh == h)),
+            Ev::Island(IslandEv::Poll) => q.iter().any(|x| matches!(x, Ev::Island(IslandEv::Poll))),
+            _ => false,
+        };
+        if !dup {
+            q.push_back(e);
+        }
+    });
 }
 
 pub fn ensure_no_activate(hwnd: HWND) {
@@ -143,7 +163,7 @@ impl App {
         if want_hidden {
             taskbar::hide();
         } else {
-            taskbar::restore(true);
+            taskbar::restore(false);
         }
     }
 
@@ -155,11 +175,16 @@ impl App {
         }
     }
 
-    fn apply_config_from_ui(&mut self, relayout: bool) {
+    fn apply_config_from_ui(&mut self, relayout: bool, persist: bool) {
         let new_cfg = self.ui.config().clone();
         let old = self.dock.config().clone();
-        self.dock.update_config(|c| *c = new_cfg.clone());
-        self.dock.settings_changed(&old, relayout);
+        if old.language != new_cfg.language {
+            i18n::set(&new_cfg.language);
+        }
+        if old.interface_font != new_cfg.interface_font {
+            gfx::set_interface_font(&new_cfg.interface_font);
+        }
+        self.dock.apply_ui_config(new_cfg.clone(), relayout, persist);
 
         if old.secondary_docks != new_cfg.secondary_docks || old.dock_enabled != new_cfg.dock_enabled {
             self.reconcile_displays();
@@ -189,6 +214,8 @@ impl App {
     }
 
     fn reconcile_displays(&mut self) {
+        self.dock.display = display::Display::primary();
+        let full_rect = foreground_fullscreen_rect();
         let want = if self.dock.config().dock_enabled && self.dock.config().secondary_docks {
             display::secondary()
         } else {
@@ -204,15 +231,21 @@ impl App {
                 s.apply_display();
                 s
             } else {
-                let mut s = Dock::new(dock::create_window(), cfg.clone(), d);
+                let hwnd = dock::create_window();
+                dropfiles::register(hwnd);
+                let mut s = Dock::new(hwnd, cfg.clone(), d);
                 s.start();
                 s
             };
-            dock.set_fullscreen_hidden(self.fullscreen || !cfg.dock_enabled);
+            dock.set_fullscreen_hidden(!cfg.dock_enabled || full_rect == Some(dock.display.rect));
             next.push(dock);
         }
         for mut gone in old {
+            dropfiles::unregister(gone.hwnd);
             gone.shutdown();
+            unsafe {
+                let _ = DestroyWindow(gone.hwnd);
+            }
         }
         self.secondary = next;
     }
@@ -295,13 +328,17 @@ impl App {
         }
     }
 
-    fn handle(&mut self, e: Ev) -> bool {
+    /// Returns `Some(force_restore_taskbar)` when the app should exit, or `None` to keep running.
+    fn handle(&mut self, e: Ev) -> Option<bool> {
         match e {
             Ev::OpenControlCenter => {
                 self.ui.show();
             }
-            Ev::KillSwitch | Ev::AppQuit => {
-                return false;
+            Ev::KillSwitch => {
+                return Some(true);
+            }
+            Ev::AppQuit => {
+                return Some(false);
             }
             Ev::Tray(act) => match act {
                 TrayAct::OpenControlCenter => self.ui.show(),
@@ -314,13 +351,14 @@ impl App {
                     self.dock.update_config(|c| c.island_enabled = !c.island_enabled);
                     self.sync_config(self.dock.hwnd, true);
                 }
-                TrayAct::RestoreAndQuit | TrayAct::Quit => return false,
+                TrayAct::RestoreAndQuit => return Some(true),
+                TrayAct::Quit => return Some(false),
             },
             Ev::Ui(ue) => {
                 if let Some(act) = self.ui.handle(ue) {
                     match act {
-                        UiAction::ConfigChanged { relayout } => self.apply_config_from_ui(relayout),
-                        UiAction::RestoreAndQuit => return false,
+                        UiAction::ConfigChanged { relayout, persist } => self.apply_config_from_ui(relayout, persist),
+                        UiAction::RestoreAndQuit => return Some(true),
                         UiAction::Closed => {}
                     }
                 }
@@ -329,7 +367,7 @@ impl App {
                 let primary = source == self.dock.hwnd;
                 if !primary && matches!(de, DockEv::DisplayChanged) {
                     self.dock.handle(DockEv::DisplayChanged);
-                    return true;
+                    return None;
                 }
                 if primary && matches!(de, DockEv::DisplaySettled) {
                     self.reconcile_displays();
@@ -348,14 +386,14 @@ impl App {
                     self.dock.handle(de)
                 } else {
                     let Some(d) = self.secondary.iter_mut().find(|d| d.hwnd == source) else {
-                        return true;
+                        return None;
                     };
                     d.handle(de)
                 };
                 self.sync_config(source, true);
                 if let Some(a) = action {
                     match a {
-                        Act::Quit => return false,
+                        Act::Quit => return Some(false),
                         Act::OpenSettings => self.ui.show(),
                         Act::Fullscreen => self.update_fullscreen(),
                         Act::Minimize { fg, wins } => {
@@ -405,10 +443,10 @@ impl App {
                 self.island.handle(ie);
             }
         }
-        true
+        None
     }
 
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self, force_restore_taskbar: bool) {
         guard::unregister_kill_switch(self.dock.hwnd);
         dropfiles::unregister(self.dock.hwnd);
         self.tray.take();
@@ -418,11 +456,18 @@ impl App {
             g.stop();
         }
         for mut s in self.secondary.drain(..) {
+            dropfiles::unregister(s.hwnd);
             s.shutdown();
+            unsafe {
+                let _ = DestroyWindow(s.hwnd);
+            }
         }
         self.dock.shutdown();
+        unsafe {
+            let _ = DestroyWindow(self.dock.hwnd);
+        }
         guard::mark_clean_exit();
-        guard::restore_desktop(Some(&config::dir()));
+        guard::restore_desktop_clean(force_restore_taskbar);
     }
 }
 
@@ -436,6 +481,16 @@ fn foreground_fullscreen_rect() -> Option<RECT> {
             return None;
         }
         if GetWindowLongPtrW(fg, GWL_STYLE) & WS_CAPTION.0 as isize == WS_CAPTION.0 as isize {
+            return None;
+        }
+        // Never treat clicking the Windows Desktop or Shell surfaces as a fullscreen app/game.
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(fg, &mut cls) as usize;
+        let class = String::from_utf16_lossy(&cls[..n]);
+        if matches!(
+            class.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
+        ) {
             return None;
         }
         let mut r = RECT::default();
@@ -557,7 +612,8 @@ fn main() {
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // OleInitialize initializes COM STA + OLE drag-and-drop (required for RegisterDragDrop).
+        let _ = OleInitialize(None);
     }
 
     // Start out-of-process crash watchdog BEFORE touching taskbar or work area.
@@ -573,10 +629,6 @@ fn main() {
 
     let mut primary_dock = Dock::new(dock_hwnd, cfg.clone(), display::Display::primary());
     primary_dock.start();
-    if !cfg.dock_enabled {
-        primary_dock.unreserve();
-        primary_dock.set_fullscreen_hidden(true);
-    }
 
     let genie = cfg.genie.then(genie::Genie::new);
     let island = Island::new(&cfg);
@@ -613,6 +665,7 @@ fn main() {
     .map(|&e| unsafe { SetWinEventHook(e, e, None, Some(on_win_event), 0, 0, WINEVENT_SKIPOWNPROCESS) })
     .collect();
 
+    let mut force_restore_taskbar = false;
     unsafe {
         let mut msg = MSG::default();
         'run: loop {
@@ -635,7 +688,8 @@ fn main() {
             }
             while let Some(e) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
                 hang::mark(hang::EVENT, ev_kind(&e), 0);
-                if !app.handle(e) {
+                if let Some(force) = app.handle(e) {
+                    force_restore_taskbar = force;
                     break 'run;
                 }
             }
@@ -660,16 +714,27 @@ fn main() {
                 }
                 let t2 = Instant::now();
                 hang::mark(hang::FLUSH, 0, 0);
+                // Pace frames to DWM's compositor refresh (one frame per vblank, prevents 100% CPU spin).
+                let _ = DwmFlush();
                 genie::loop_times((t1 - t0).as_secs_f64() * 1e3, t2.elapsed().as_secs_f64() * 1e3);
             }
         }
     }
 
     for h in hooks {
-        unsafe {
-            let _ = UnhookWinEvent(h);
+        if !h.0.is_null() {
+            unsafe {
+                let _ = UnhookWinEvent(h);
+            }
         }
     }
-    app.shutdown();
-    unsafe { CoUninitialize(); }
+    app.shutdown(force_restore_taskbar);
+    unsafe {
+        OleUninitialize();
+        let _ = ReleaseMutex(_single);
+        let _ = CloseHandle(_single);
+        // Clean teardown is done (taskbar/AppBars/config/watchdog all finalized). Exit via TerminateProcess
+        // so graphics/WinRT DLL_PROCESS_DETACH cannot hang at 100% CPU holding the singleton mutex.
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
 }

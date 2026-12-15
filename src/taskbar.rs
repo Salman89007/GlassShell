@@ -1,6 +1,7 @@
 //! Hides the Windows taskbar while the dock runs and puts it back exactly as it was (port of Taskbar.cs).
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM};
@@ -13,9 +14,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const ABS_AUTOHIDE: isize = 1;
 
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+static ORIGINAL: AtomicIsize = AtomicIsize::new(0);
+
 thread_local! {
-    static HIDDEN: Cell<bool> = const { Cell::new(false) };
-    static ORIGINAL: Cell<isize> = const { Cell::new(0) };
     /// the show-event hook on Explorer's process and that process id (Explorer restarts get a new one)
     static WATCH: Cell<(isize, u32)> = const { Cell::new((0, 0)) };
 }
@@ -33,7 +35,7 @@ fn is_bar(h: HWND) -> bool {
 /// Explorer shows the taskbar again on its own (leaving a fullscreen app, minimizing one, display changes):
 /// hide it the moment that happens instead of waiting for the next refresh tick, so it never flashes.
 unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    if obj == 0 && !h.0.is_null() && HIDDEN.get() && is_bar(h) {
+    if obj == 0 && !h.0.is_null() && HIDDEN.load(Ordering::Relaxed) && is_bar(h) {
         let _ = ShowWindowAsync(h, SW_HIDE);
     }
 }
@@ -140,9 +142,12 @@ pub fn hide() {
     unsafe {
         let mut d = data(main, 0);
         let state = appbar_message(ABM_GETSTATE, &mut d) as isize;
-        if !HIDDEN.get() {
-            ORIGINAL.set(state);
+        let was_hidden = HIDDEN.swap(true, Ordering::SeqCst);
+        if !was_hidden {
+            ORIGINAL.store(state, Ordering::SeqCst);
         }
+        // Install the show-event hook before ABM_SETSTATE so Explorer's immediate re-show is caught.
+        watch(main);
         // autohide so the taskbar stops reserving space, then hide it outright. Only send the state when it
         // differs: every ABM_SETSTATE makes Explorer re-show the bar a moment later.
         if state & ABS_AUTOHIDE == 0 {
@@ -154,31 +159,28 @@ pub fn hide() {
             let _ = ShowWindowAsync(b, SW_HIDE);
         }
     }
-    HIDDEN.set(true);
-    watch(main);
 }
 
 /// Explorer re-shows the taskbar after restarts or display changes.
 pub fn keep_hidden() {
-    if HIDDEN.get() && bars().into_iter().any(|b| unsafe { IsWindowVisible(b) }.as_bool()) {
+    if HIDDEN.load(Ordering::Relaxed) && bars().into_iter().any(|b| unsafe { IsWindowVisible(b) }.as_bool()) {
         hide();
     }
 }
 
-/// `force` (the --restore escape hatch) puts the taskbar back even if this process never hid it.
+/// `force` (the --restore / kill-switch escape hatch) puts the taskbar back even if this process never hid it.
 pub fn restore(force: bool) {
-    let hidden = HIDDEN.get();
+    let hidden = HIDDEN.swap(false, Ordering::SeqCst);
     if !hidden && !force {
         return;
     }
     unwatch();
     let Some((main, _)) = main_bar() else { return };
     unsafe {
-        let mut d = data(main, if hidden { ORIGINAL.get() } else { 0 });
+        let mut d = data(main, if hidden { ORIGINAL.load(Ordering::SeqCst) } else { 0 });
         appbar_message(ABM_SETSTATE, &mut d);
         for b in bars() {
             let _ = ShowWindow(b, SW_SHOW);
         }
     }
-    HIDDEN.set(false);
 }

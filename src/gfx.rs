@@ -32,8 +32,14 @@ pub struct Surface {
 
 impl Surface {
     pub fn new(w: u32, h: u32) -> Option<Surface> {
+        if w == 0 || h == 0 {
+            return None;
+        }
         unsafe {
             let dc = CreateCompatibleDC(HDC::default());
+            if dc.is_invalid() {
+                return None;
+            }
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -47,7 +53,10 @@ impl Surface {
                 ..Default::default()
             };
             let mut bits: *mut c_void = null_mut();
-            let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            let Ok(bmp) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
             let old = SelectObject(dc, bmp);
             Some(Surface { dc, bmp, old, bits: bits as *mut u8, w, h })
         }
@@ -231,11 +240,14 @@ fn desktop_shot() -> Option<(IWICBitmapSource, RECT)> {
     // only the burst of asks after one wallpaper change shares it, so it need not stay (16-28 MB on a big screen)
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(3));
-        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).is_ok() };
         if let Ok(mut c) = DESKTOP_SHOT.lock() {
             if c.as_ref().is_some_and(|(t, ..)| *t == at) {
                 *c = None;
             }
+        }
+        if com {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
     });
     Some((bmp.cast().ok()?, r))
@@ -286,7 +298,10 @@ fn render_desktop() -> Option<(IWICBitmap, RECT)> {
             // PW_RENDERFULLCONTENT: what DWM shows, DirectComposition content and child windows included
             let ok = PrintWindow(host, dc, PRINT_WINDOW_FLAGS(2)).as_bool();
             let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-            let res = ok.then(|| {
+            // Reject all-black PrintWindow captures (e.g. immediately after lock/Explorer restart)
+            // so callers fall back to the wallpaper image rather than caching solid black.
+            let any_non_zero = px.iter().step_by(64).any(|&b| b != 0);
+            let res = (ok && any_non_zero).then(|| {
                 // the desktop is opaque; GDI leaves alpha at 0
                 px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
                 let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -302,11 +317,11 @@ fn render_desktop() -> Option<(IWICBitmap, RECT)> {
     }
 }
 
-/// The desktop's background colour, as a pixmap.
+/// The desktop's background colour, as a BGRA pixmap (COLORREF is 0x00BBGGRR).
 fn solid_background(fw: u32, fh: u32) -> Option<Pixmap> {
     let c = unsafe { GetSysColor(COLOR_BACKGROUND) };
     let mut p = Pixmap::new(fw.max(1), fh.max(1))?;
-    p.fill(tiny_skia::Color::from_rgba8((c & 0xFF) as u8, (c >> 8 & 0xFF) as u8, (c >> 16 & 0xFF) as u8, 255));
+    p.fill(tiny_skia::Color::from_rgba8((c >> 16 & 0xFF) as u8, (c >> 8 & 0xFF) as u8, (c & 0xFF) as u8, 255));
     Some(p)
 }
 
@@ -689,7 +704,7 @@ pub fn over_sparse(dst: &mut [u8], src: &[u8]) {
         }
         let k = 255 - a;
         for i in 0..4 {
-            d[i] = (s[i] as u32 + (d[i] as u32 * k + 127) / 255) as u8;
+            d[i] = (s[i] as u32 + (d[i] as u32 * k + 127) / 255).min(255) as u8;
         }
     }
 }
@@ -1140,7 +1155,8 @@ mod tests {
         let c = unsafe { windows::Win32::Graphics::Gdi::GetSysColor(windows::Win32::Graphics::Gdi::COLOR_BACKGROUND) };
         let p = super::solid_background(4, 2).unwrap();
         let px = p.pixel(3, 1).unwrap();
-        assert_eq!((px.red(), px.green(), px.blue(), px.alpha()), ((c & 0xFF) as u8, (c >> 8 & 0xFF) as u8, (c >> 16 & 0xFF) as u8, 255));
+        // Surfaces are BGRA: tiny-skia byte 0 (red()) holds Blue, byte 2 (blue()) holds Red.
+        assert_eq!((px.red(), px.green(), px.blue(), px.alpha()), ((c >> 16 & 0xFF) as u8, (c >> 8 & 0xFF) as u8, (c & 0xFF) as u8, 255));
     }
 
     #[test]
@@ -1178,10 +1194,11 @@ pub fn liquid_glass(
     if pw <= 0 || ph <= 0 {
         return None;
     }
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
     let mut out = Pixmap::new(pw as u32, ph as u32)?;
     let (sw, sh) = (src.width() as i32, src.height() as i32);
     let sd = src.data();
-    let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0 - r, h / 2.0 - r);
+    let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, (w / 2.0 - r).max(0.0), (h / 2.0 - r).max(0.0));
     let od = out.data_mut();
     let px_at = |sx: i32, sy: i32| -> [f32; 4] {
         let i = ((sy.clamp(0, sh - 1) * sw + sx.clamp(0, sw - 1)) * 4) as usize;

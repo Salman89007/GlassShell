@@ -57,7 +57,8 @@ fn get_bytes(host: &str, path: &str, headers: &str, limit: usize) -> Result<(u32
         if r.0.is_null() {
             return Err(crate::i18n::t("request failed").into());
         }
-        WinHttpSendRequest(r.0, Some(&hdr), None, 0, 0, 0)
+        let hdr_opt = if hdr.is_empty() { None } else { Some(hdr.as_slice()) };
+        WinHttpSendRequest(r.0, hdr_opt, None, 0, 0, 0)
             .map_err(|_| crate::i18n::t("offline").to_string())?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())
             .map_err(|_| crate::i18n::t("no answer").to_string())?;

@@ -232,9 +232,9 @@ fn standard_hid() -> Vec<Device> {
 
 /// "vid_1234&pid_abcd" out of a lower-case device path, or the path when it has none.
 fn vid_pid(low: &str) -> String {
-    match low.find("vid_") {
-        Some(i) if low.len() >= i + 17 => low[i..i + 17].to_string(),
-        _ => low.to_string(),
+    match low.find("vid_").and_then(|i| low.get(i..i + 17)) {
+        Some(s) => s.to_string(),
+        None => low.to_string(),
     }
 }
 
@@ -289,11 +289,30 @@ impl Hid {
                         continue;
                     }
                     for v in &caps[..cn as usize] {
-                        let usage = if v.IsRange.as_bool() { v.Anonymous.Range.UsageMin } else { v.Anonymous.NotRange.Usage };
-                        let wanted = (v.UsagePage == 0x06 && usage == 0x20) || (v.UsagePage == 0x85 && (usage == 0x65 || usage == 0x66) && v.LogicalMax <= 100);
-                        if !wanted {
+                        let matched_usage = if v.IsRange.as_bool() {
+                            let (min, max) = (v.Anonymous.Range.UsageMin, v.Anonymous.Range.UsageMax);
+                            if v.UsagePage == 0x06 && (min..=max).contains(&0x20) {
+                                Some(0x20u16)
+                            } else if v.UsagePage == 0x85 && v.LogicalMax <= 100 {
+                                if (min..=max).contains(&0x65) {
+                                    Some(0x65u16)
+                                } else if (min..=max).contains(&0x66) {
+                                    Some(0x66u16)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            let u = v.Anonymous.NotRange.Usage;
+                            let ok = (v.UsagePage == 0x06 && u == 0x20)
+                                || (v.UsagePage == 0x85 && (u == 0x65 || u == 0x66) && v.LogicalMax <= 100);
+                            ok.then_some(u)
+                        };
+                        let Some(usage) = matched_usage else {
                             continue;
-                        }
+                        };
                         let mut buf = vec![0u8; len as usize];
                         buf[0] = v.ReportID;
                         let got = if kind == HidP_Input {
@@ -308,11 +327,13 @@ impl Hid {
                         if HidP_GetUsageValue(kind, v.UsagePage, v.LinkCollection, usage, &mut val, pp, &buf) != HIDP_STATUS_SUCCESS {
                             continue;
                         }
-                        let (lo, hi) = (v.LogicalMin.max(0) as u32, v.LogicalMax.max(1) as u32);
-                        if hi <= lo || val < lo || val > hi {
+                        let (lo, hi) = (v.LogicalMin.max(0) as u64, v.LogicalMax.max(1) as u64);
+                        let val64 = val as u64;
+                        if hi <= lo || val64 < lo || val64 > hi {
                             continue;
                         }
-                        found = Some((((val - lo) * 100 + (hi - lo) / 2) / (hi - lo)).min(100) as u8);
+                        let span = hi - lo;
+                        found = Some((((val64 - lo) * 100 + span / 2) / span).min(100) as u8);
                         break;
                     }
                 }
@@ -453,8 +474,10 @@ fn hid_paths(needle: &str) -> Vec<String> {
                 continue;
             }
             let p = std::ptr::addr_of!((*detail).DevicePath) as *const u16;
-            let len = (0..).take_while(|&k| *p.add(k) != 0).count();
-            let path = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+            let max_u16 = (buf.len() * 8).saturating_sub(4) / 2;
+            let slice = std::slice::from_raw_parts(p, max_u16);
+            let len = slice.iter().position(|&c| c == 0).unwrap_or(max_u16);
+            let path = String::from_utf16_lossy(&slice[..len]);
             if path.to_lowercase().contains(needle) {
                 out.push(path);
             }
@@ -522,7 +545,7 @@ impl Hid {
             };
             let mut n = 0u32;
             let done = pending && (WaitForSingleObject(ev, ms) == WAIT_OBJECT_0) && GetOverlappedResult(self.0, &ov, &mut n, false).is_ok();
-            if !done {
+            if pending && !done {
                 let _ = CancelIoEx(self.0, Some(&ov));
                 let _ = GetOverlappedResult(self.0, &ov, &mut n, true);
             }
@@ -730,15 +753,24 @@ fn bt_kind(name: &str) -> Kind {
 
 fn bt_connected(addr: u64) -> Option<(bool, String)> {
     use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
+    let mut fallback: Option<(bool, String)> = None;
     if let Ok(d) = BluetoothDevice::FromBluetoothAddressAsync(addr).and_then(|op| op.get()) {
         let on = d.ConnectionStatus().is_ok_and(|s| s == BluetoothConnectionStatus::Connected);
-        return Some((on, d.Name().map(|n| n.to_string()).unwrap_or_default()));
+        let name = d.Name().map(|n| n.to_string()).unwrap_or_default();
+        if on {
+            return Some((true, name));
+        }
+        // Dual-mode devices connected via BLE report Disconnected on Classic BR/EDR; check BLE too.
+        fallback = Some((false, name));
     }
     if let Ok(d) = BluetoothLEDevice::FromBluetoothAddressAsync(addr).and_then(|op| op.get()) {
         let on = d.ConnectionStatus().is_ok_and(|s| s == BluetoothConnectionStatus::Connected);
-        return Some((on, d.Name().map(|n| n.to_string()).unwrap_or_default()));
+        let name = d.Name().map(|n| n.to_string()).unwrap_or_default();
+        if on || fallback.is_none() {
+            return Some((on, name));
+        }
     }
-    None
+    fallback
 }
 
 fn bluetooth() -> Vec<Device> {

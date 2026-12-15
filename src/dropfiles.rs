@@ -127,7 +127,13 @@ pub fn unregister(hwnd: HWND) {
 }
 
 fn quote(f: &str) -> String {
-    format!("\"{f}\"")
+    // Windows CommandLineToArgvW treats trailing backslashes immediately before `"` as escaping the quote.
+    let trailing = f.chars().rev().take_while(|&c| c == '\\').count();
+    if trailing > 0 {
+        format!("\"{f}{}\"", "\\".repeat(trailing))
+    } else {
+        format!("\"{f}\"")
+    }
 }
 
 /// Open `files` with a packaged app (by AUMID), so e.g. Photos gets the files instead of a plain launch.
@@ -199,5 +205,17 @@ pub fn recycle(files: &[String]) {
     };
     unsafe {
         let _ = SHFileOperationW(&mut op);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_escapes_trailing_backslashes_for_drive_roots() {
+        assert_eq!(quote(r"C:\Users\file.txt"), r#""C:\Users\file.txt""#);
+        assert_eq!(quote(r"D:\"), r#""D:\\""#);
+        assert_eq!(quote(r"\\server\share\\"), r#""\\server\share\\\\""#);
     }
 }

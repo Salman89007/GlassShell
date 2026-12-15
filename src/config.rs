@@ -114,7 +114,12 @@ pub fn dir() -> String {
             return trimmed.to_string();
         }
     }
-    format!("{}\\GlassShell", std::env::var("APPDATA").unwrap_or_default())
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return format!("{appdata}\\GlassShell");
+        }
+    }
+    std::env::temp_dir().join("GlassShell").to_string_lossy().into_owned()
 }
 
 pub fn local_dir() -> String {
@@ -124,7 +129,12 @@ pub fn local_dir() -> String {
             return format!("{trimmed}\\local");
         }
     }
-    format!("{}\\GlassShell", std::env::var("LOCALAPPDATA").unwrap_or_default())
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.trim().is_empty() {
+            return format!("{local}\\GlassShell");
+        }
+    }
+    std::env::temp_dir().join("GlassShell\\local").to_string_lossy().into_owned()
 }
 
 pub fn path() -> String {
@@ -229,25 +239,54 @@ impl Default for Config {
 }
 
 fn write_atomic(s: &str) {
-    let tmp = format!("{}.tmp", path());
-    if std::fs::write(&tmp, s).is_ok() && std::fs::rename(&tmp, path()).is_err() {
+    let dst = path();
+    let tmp = format!("{dst}.tmp");
+    if std::fs::write(&tmp, s).is_err() {
+        return;
+    }
+    if std::fs::rename(&tmp, &dst).is_ok() {
+        return;
+    }
+    // Windows fs::rename fails when destination exists or is briefly open; MoveFileExW replaces atomically.
+    let src_w = crate::shell::wide(&tmp);
+    let dst_w = crate::shell::wide(&dst);
+    let moved = unsafe {
+        windows::Win32::Storage::FileSystem::MoveFileExW(
+            windows::core::PCWSTR(src_w.as_ptr()),
+            windows::core::PCWSTR(dst_w.as_ptr()),
+            windows::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
+                | windows::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
+        )
+        .is_ok()
+    };
+    if !moved {
         let _ = std::fs::remove_file(&tmp);
-        let _ = std::fs::write(path(), s);
     }
 }
 
 impl Config {
     pub fn load() -> Config {
-        let Some(c) = Self::from_value(
-            std::fs::read_to_string(path())
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok()),
-        ) else {
-            let c = Config::default();
-            c.save();
-            return c;
-        };
-        c
+        let p = path();
+        match std::fs::read_to_string(&p) {
+            Ok(raw) => {
+                let parsed = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok();
+                if let Some(c) = Self::from_value(parsed) {
+                    return c;
+                }
+                // File exists but is invalid JSON: preserve user's file & save a backup rather than wiping it.
+                let _ = std::fs::write(format!("{p}.bak"), &raw);
+                Config::default()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let c = Config::default();
+                c.save();
+                c
+            }
+            Err(_) => {
+                // Transient I/O / lock error: fall back to defaults in memory without overwriting config.json.
+                Config::default()
+            }
+        }
     }
 
     pub fn from_value(value: Option<Value>) -> Option<Config> {
@@ -336,6 +375,20 @@ impl Config {
 
     pub fn extra_str(&self, key: &str) -> Option<String> {
         self.extra.get(key).and_then(|v| v.as_str()).map(String::from)
+    }
+
+    /// Reset all preferences to defaults while preserving user data (`pinned`, `icon_overrides`,
+    /// `recent`, and unknown/extra keys such as `DownloadsFolder`).
+    pub fn reset_preferences(&mut self) {
+        let pinned = std::mem::take(&mut self.pinned);
+        let icon_overrides = std::mem::take(&mut self.icon_overrides);
+        let recent = std::mem::take(&mut self.recent);
+        let extra = std::mem::take(&mut self.extra);
+        *self = Config::default();
+        self.pinned = pinned;
+        self.icon_overrides = icon_overrides;
+        self.recent = recent;
+        self.extra = extra;
     }
 
     pub fn to_value(&self) -> Value {
@@ -458,5 +511,23 @@ mod tests {
         assert!(!guessed.live_glass);
         let both = Config::from_value(Some(json!({ "DockLiquidGlass": false, "LiveGlass": true }))).unwrap();
         assert!(both.live_glass);
+    }
+
+    #[test]
+    fn reset_preferences_preserves_pinned_overrides_recent_and_extra() {
+        let mut c = Config::from_value(Some(json!({
+            "Pinned": ["C:\\App.exe"],
+            "IconSize": 96.0,
+            "DownloadsFolder": "D:\\Downloads",
+            "IconOverrides": { "pin:c:\\app.exe": "C:\\icon.png" },
+            "Recent": [{ "Key": "run:foo", "Launch": "C:\\Foo.exe" }],
+        })))
+        .unwrap();
+        c.reset_preferences();
+        assert_eq!(c.icon_size, Config::default().icon_size);
+        assert_eq!(c.pinned, vec!["C:\\App.exe"]);
+        assert_eq!(c.extra_str("DownloadsFolder").as_deref(), Some("D:\\Downloads"));
+        assert!(c.icon_overrides.contains_key("pin:c:\\app.exe"));
+        assert_eq!(c.recent.len(), 1);
     }
 }

@@ -75,9 +75,12 @@ pub fn show(r: Request) {
     if HWND_FAN.load(Ordering::Relaxed) == 0 {
         return;
     }
-    *KEY.lock().unwrap() = r.key.clone();
-    *PENDING.lock().unwrap() = Some(r);
-    OPEN.store(true, Ordering::Relaxed);
+    *KEY.lock().unwrap_or_else(|e| e.into_inner()) = r.key.clone();
+    {
+        let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(r);
+        OPEN.store(true, Ordering::Release);
+    }
     post(WM_FAN_SHOW);
 }
 
@@ -376,13 +379,40 @@ impl Fan {
         self.anchor = r.anchor;
         // back window on the left, the front one on the right and on top
         let wins: Vec<(isize, String)> = r.wins.into_iter().take(MAX_CARDS).rev().collect();
-        let pics: Vec<Option<Pixmap>> = std::thread::scope(|sc| {
-            let jobs: Vec<_> = wins.iter().map(|(h, _)| {
-                let h = *h;
-                sc.spawn(move || crate::genie::window_picture(HWND(h as *mut _)))
-            }).collect();
-            jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
-        });
+        // Capture windows off-thread with IsHungAppWindow check and a bounded 500ms budget
+        // so a single hung window can never deadlock Window Fan or lock the dock open.
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, Option<Pixmap>)>();
+        let mut expected = 0usize;
+        for (idx, (h, _)) in wins.iter().enumerate() {
+            let h = *h;
+            let hung = unsafe { windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(HWND(h as *mut _)).as_bool() };
+            if hung {
+                continue;
+            }
+            expected += 1;
+            let tx = tx.clone();
+            let _ = std::thread::Builder::new().name("fan-cap".into()).spawn(move || {
+                let com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).is_ok() };
+                let pic = crate::genie::window_picture(HWND(h as *mut _));
+                let _ = tx.send((idx, pic));
+                if com {
+                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                }
+            });
+        }
+        drop(tx);
+        let mut pics: Vec<Option<Pixmap>> = vec![None; wins.len()];
+        let deadline = Instant::now() + std::time::Duration::from_millis(500);
+        for _ in 0..expected {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(rem) {
+                Ok((idx, pic)) => pics[idx] = pic,
+                Err(_) => break,
+            }
+        }
         log_cards(&wins, &pics);
         let ang = angles(wins.len());
         self.cards = wins.iter().zip(pics).zip(ang).filter_map(|(((h, title), pic), angle)| {
@@ -464,9 +494,10 @@ impl Fan {
         self.cards.clear();
         self.surface = None;
         self.closing = false;
-        // a newer fan may already be waiting to be shown
-        if PENDING.lock().unwrap().is_none() {
-            OPEN.store(false, Ordering::Relaxed);
+        // a newer fan may already be waiting to be shown — check and update OPEN atomically under PENDING
+        let guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            OPEN.store(false, Ordering::Release);
         }
     }
 
@@ -611,6 +642,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 /// Start the fan's thread: its window and a message loop.
 pub fn start() {
     let _ = std::thread::Builder::new().name("fan".into()).spawn(|| unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         let hinst = GetModuleHandleW(None).unwrap();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),

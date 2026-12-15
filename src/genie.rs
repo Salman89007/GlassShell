@@ -248,12 +248,13 @@ fn shape(win: R, icon: R, p: f64) -> Vec<(f64, f64, f64)> {
     let squeeze = smooth(p / 0.45);
     let slide = smoother((p - 0.22) / 0.78);
     let travel = icon.bottom() - win.y;
-    let funnel = (icon.y - win.y).max(1.0);
+    let funnel = (icon.y - win.y).abs().max(1.0);
     (0..=ROWS)
         .map(|i| {
             let v = i as f64 / ROWS as f64;
-            let y = (win.y + win.h * v + travel * slide).min(icon.bottom());
-            let f = smooth((y - win.y) / funnel);
+            let raw_y = win.y + win.h * v + travel * slide;
+            let y = if travel >= 0.0 { raw_y.min(icon.bottom()) } else { raw_y.max(icon.y) };
+            let f = smooth(((y - win.y).abs()) / funnel);
             let l = win.x + (icon.x - win.x) * f * squeeze;
             let r = win.right() + (icon.right() - win.right()) * f * squeeze;
             (l, r, y)
@@ -460,7 +461,7 @@ fn grab_window(h: HWND, r: RECT) -> Option<Pixmap> {
         GetWindowRect(h, &mut wr).ok()?;
         let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
         let (cx, cy, w, hh) = (r.left - wr.left, r.top - wr.top, r.right - r.left, r.bottom - r.top);
-        if ww <= 0 || wh <= 0 || w <= 0 || hh <= 0 || w > SNAP_W || cx < 0 || cy < 0 || cx + w > ww || cy + hh > wh {
+        if ww <= 0 || wh <= 0 || w <= 0 || hh <= 0 || cx < 0 || cy < 0 || cx + w > ww || cy + hh > wh {
             return None;
         }
         let sdc = GetDC(HWND::default());
@@ -475,22 +476,70 @@ fn grab_window(h: HWND, r: RECT) -> Option<Pixmap> {
                 let old = SelectObject(mdc, dib);
                 let ok = windows::Win32::Storage::Xps::PrintWindow(h, mdc, windows::Win32::Storage::Xps::PRINT_WINDOW_FLAGS(2)).as_bool();
                 let _ = GdiFlush();
-                SelectObject(mdc, old);
-                let src = std::slice::from_raw_parts(bits as *const u32, (ww * wh) as usize);
-                let mut v: Vec<u8> = Vec::with_capacity((w * hh * 4) as usize);
-                let mut lit = 0u32;
-                for y in 0..hh {
-                    let row = &src[((cy + y) * ww + cx) as usize..((cy + y) * ww + cx + w) as usize];
-                    for &px in row {
-                        if px & 0x00F0_F0F0 != 0 {
-                            lit += 1;
+                let res = if ok && w <= SNAP_W {
+                    SelectObject(mdc, old);
+                    let src = std::slice::from_raw_parts(bits as *const u32, (ww * wh) as usize);
+                    let mut v: Vec<u8> = Vec::with_capacity((w * hh * 4) as usize);
+                    let mut lit = 0u32;
+                    for y in 0..hh {
+                        let row = &src[((cy + y) * ww + cx) as usize..((cy + y) * ww + cx + w) as usize];
+                        for &px in row {
+                            if px & 0x00F0_F0F0 != 0 {
+                                lit += 1;
+                            }
+                            v.extend_from_slice(&(px | 0xFF00_0000).to_le_bytes());
                         }
-                        v.extend_from_slice(&(px | 0xFF00_0000).to_le_bytes());
                     }
-                }
+                    if lit as i64 * 100 > (w as i64 * hh as i64) {
+                        Pixmap::from_vec(v, IntSize::from_wh(w as u32, hh as u32)?)
+                    } else {
+                        None
+                    }
+                } else if ok {
+                    // Downscale 4K / ultrawide windows to SNAP_W via HALFTONE StretchBlt instead of dropping them.
+                    let dw = SNAP_W;
+                    let dh = ((hh as f64 * dw as f64 / w as f64).round() as i32).max(1);
+                    let ddc = CreateCompatibleDC(sdc);
+                    let dbmi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: dw, biHeight: -dh, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                        ..Default::default()
+                    };
+                    let mut dbits = std::ptr::null_mut();
+                    let scaled = match CreateDIBSection(sdc, &dbmi, DIB_RGB_COLORS, &mut dbits, None, 0) {
+                        Ok(ddib) => {
+                            let dold = SelectObject(ddc, ddib);
+                            SetStretchBltMode(ddc, HALFTONE);
+                            let _ = SetBrushOrgEx(ddc, 0, 0, None);
+                            let _ = StretchBlt(ddc, 0, 0, dw, dh, mdc, cx, cy, w, hh, SRCCOPY);
+                            let _ = GdiFlush();
+                            SelectObject(ddc, dold);
+                            let src = std::slice::from_raw_parts(dbits as *const u32, (dw * dh) as usize);
+                            let mut v: Vec<u8> = Vec::with_capacity((dw * dh * 4) as usize);
+                            let mut lit = 0u32;
+                            for &px in src {
+                                if px & 0x00F0_F0F0 != 0 {
+                                    lit += 1;
+                                }
+                                v.extend_from_slice(&(px | 0xFF00_0000).to_le_bytes());
+                            }
+                            let _ = DeleteObject(ddib);
+                            if lit as i64 * 100 > (dw as i64 * dh as i64) {
+                                Pixmap::from_vec(v, IntSize::from_wh(dw as u32, dh as u32)?)
+                            } else {
+                                None
+                            }
+                        }
+                        Err(_) => None,
+                    };
+                    let _ = DeleteDC(ddc);
+                    SelectObject(mdc, old);
+                    scaled
+                } else {
+                    SelectObject(mdc, old);
+                    None
+                };
                 let _ = DeleteObject(dib);
-                // black (or nearly) means the window did not render into the print: not a usable snapshot
-                if ok && lit as i64 * 100 > (w as i64 * hh as i64) { Pixmap::from_vec(v, IntSize::from_wh(w as u32, hh as u32)?) } else { None }
+                res
             }
             Err(_) => None,
         };
@@ -684,25 +733,38 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
     CallNextHookEx(None, code, w, l)
 }
 
+static HOOK_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn start_mouse_hook() {
-    if HOOK_THREAD.load(Ordering::Relaxed) != 0 {
+    HOOK_STOP.store(false, Ordering::SeqCst);
+    if HOOK_THREAD.load(Ordering::SeqCst) != 0 {
         return;
     }
     let _ = std::thread::Builder::new().name("mouse-hook".into()).spawn(|| unsafe {
-        HOOK_THREAD.store(GetCurrentThreadId(), Ordering::Relaxed);
-        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), HINSTANCE::from(GetModuleHandleW(None).unwrap_or_default()), 0);
+        // Force creation of the thread message queue before publishing TID so PostThreadMessageW never races.
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+        let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
+        if HOOK_STOP.load(Ordering::SeqCst) {
+            return;
+        }
+        let tid = GetCurrentThreadId();
+        if HOOK_THREAD.compare_exchange(0, tid, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return;
+        }
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), HINSTANCE::from(GetModuleHandleW(None).unwrap_or_default()), 0);
+        while !HOOK_STOP.load(Ordering::SeqCst) && GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
             DispatchMessageW(&msg);
         }
         if let Ok(h) = hook {
             let _ = UnhookWindowsHookEx(h);
         }
+        let _ = HOOK_THREAD.compare_exchange(tid, 0, Ordering::SeqCst, Ordering::SeqCst);
     });
 }
 
 fn stop_mouse_hook() {
-    let tid = HOOK_THREAD.swap(0, Ordering::Relaxed);
+    HOOK_STOP.store(true, Ordering::SeqCst);
+    let tid = HOOK_THREAD.swap(0, Ordering::SeqCst);
     if tid != 0 {
         unsafe {
             let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
@@ -829,7 +891,17 @@ impl Genie {
         }
     }
 
+    fn finish_inflight_anim(&mut self) {
+        if let Some(a) = self.anim.take() {
+            a.started.run();
+            a.done.run();
+        }
+        self.disarm();
+        self.hide_overlay();
+    }
+
     pub fn stop(&mut self) {
+        self.finish_inflight_anim();
         stop_mouse_hook();
         if let Some(on) = self.original_min_animate.take() {
             set_min_animate(on);
@@ -853,7 +925,7 @@ impl Genie {
             if on {
                 let _ = KillTimer(self.hwnd, TIMER_CAPTURE);
                 stop_mouse_hook();
-                self.disarm();
+                self.finish_inflight_anim();
                 self.snaps.retain(|&k, _| IsIconic(hwnd_of(k)).as_bool());
                 self.surface = None;
                 self.gpu = None; // no GPU memory held while a game runs
@@ -1396,6 +1468,11 @@ impl Genie {
     /// Plays the window coming out of the dock, then restores it. Restores at once if there is no snapshot.
     /// Every minimized window of the app comes out with its own genie, the front one last (on top).
     pub fn restore(&mut self, front: HWND, minimized: Vec<HWND>, icon: R) {
+        // If no windows are actually minimized and `front` is already on screen, just bring it forward.
+        if minimized.is_empty() && !unsafe { IsIconic(front) }.as_bool() {
+            crate::shell::activate(front);
+            return;
+        }
         // back to front as they went into the dock (unknown ones at the back); the front one returns last and
         // gets the focus. restore_all brings them back in this same order, each on top of the one before.
         let mut order: Vec<HWND> = minimized.clone();
@@ -1476,6 +1553,7 @@ impl Genie {
                 SetTimer(self.hwnd, TIMER_DISARM, 220, None);
             },
             GenieEv::Display => {
+                self.finish_inflight_anim();
                 self.surface = None;
                 self.gpu = None; // the adapter may have changed with the displays
                 self.gpu_area = None;

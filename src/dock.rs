@@ -49,6 +49,8 @@ const HSHELL_FLASH: usize = 0x8006;
 const SPI_SETDESKWALLPAPER: usize = 0x14;
 const TRASH: &str = "shell:RecycleBinFolder";
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_CANCELMODE: u32 = 0x001F;
 const ATTENTION_HOP: f64 = 0.5;
 const ATTENTION_CYCLE: f64 = 1.1;
 const LAUNCH_PERIOD: f64 = 0.62;
@@ -63,6 +65,7 @@ pub enum DockEv {
     Wake,
     Down,
     Up,
+    CancelCapture,
     RightUp,
     Refresh,
     DisplayChanged,
@@ -119,8 +122,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_MOUSEMOVE => {
             if TRACKING.get() != h.0 as isize {
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
-                let _ = TrackMouseEvent(&mut t);
-                TRACKING.set(h.0 as isize);
+                if TrackMouseEvent(&mut t).is_ok() {
+                    TRACKING.set(h.0 as isize);
+                }
             }
             ev(h, DockEv::Wake);
         }
@@ -130,6 +134,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_LBUTTONDOWN => ev(h, DockEv::Down),
         WM_LBUTTONUP => ev(h, DockEv::Up),
+        WM_CAPTURECHANGED | WM_CANCELMODE => ev(h, DockEv::CancelCapture),
         WM_RBUTTONUP => ev(h, DockEv::RightUp),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => match w.0 {
@@ -465,20 +470,24 @@ impl Dock {
             if self.cfg.auto_hide {
                 SetTimer(self.hwnd, TIMER_EDGE, 60, None);
             }
-            if self.cfg.badges {
+            if self.cfg.badges && self.display.primary {
                 SetTimer(self.hwnd, TIMER_TOASTS, 3000, None);
             }
             let m = RegisterWindowMessageW(w!("SHELLHOOK"));
             SHELLHOOK.set(m);
             let _ = RegisterShellHookWindow(self.hwnd);
         }
-        self.wake();
-        self.frame();
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-        }
-        if !self.cfg.auto_hide {
-            self.reserve();
+        if self.cfg.dock_enabled {
+            self.wake();
+            self.frame();
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            if !self.cfg.auto_hide {
+                self.reserve();
+            }
+        } else {
+            self.hidden = true;
         }
     }
 
@@ -534,7 +543,7 @@ impl Dock {
     pub fn shell_restarted(&mut self) {
         self.appbar = false;
         self.reserved = None;
-        if !self.cfg.auto_hide {
+        if self.cfg.dock_enabled && !self.cfg.auto_hide {
             self.reserve();
         }
     }
@@ -573,6 +582,16 @@ impl Dock {
     fn persist(&mut self) {
         self.cfg.save();
         self.config_dirty = true;
+    }
+
+    /// Apply a config change originating from Control Center without flagging `config_dirty`
+    /// (preventing redundant secondary-dock relayouts) and only persisting to disk when `persist` is true.
+    pub fn apply_ui_config(&mut self, cfg: Config, relayout: bool, persist: bool) {
+        let old = std::mem::replace(&mut self.cfg, cfg);
+        if persist {
+            self.cfg.save();
+        }
+        self.settings_changed(&old, relayout);
     }
 
     pub fn mirror_config(&mut self, cfg: &Config, relayout: bool) {
@@ -636,7 +655,9 @@ impl Dock {
             unsafe {
                 if self.cfg.badges {
                     self.seen = Some(badges::Seen::load());
-                    SetTimer(self.hwnd, TIMER_TOASTS, 3000, None);
+                    if self.display.primary {
+                        SetTimer(self.hwnd, TIMER_TOASTS, 3000, None);
+                    }
                 } else {
                     let _ = KillTimer(self.hwnd, TIMER_TOASTS);
                     self.seen = None;
@@ -675,7 +696,9 @@ impl Dock {
                 self.unreserve();
                 SetTimer(self.hwnd, TIMER_EDGE, 60, None);
             } else {
-                self.reserve();
+                if self.cfg.dock_enabled {
+                    self.reserve();
+                }
                 let _ = KillTimer(self.hwnd, TIMER_EDGE);
             }
         }
@@ -714,10 +737,11 @@ impl Dock {
         (self.screen_w, self.screen_h, self.dpi) = self.display.dimensions();
         self.fit_b = f64::MAX;
         self.fit_icons();
-        if !self.cfg.auto_hide {
+        if self.cfg.dock_enabled && !self.cfg.auto_hide {
             self.reserve();
         }
         self.fit_window();
+        gfx::forget_desktop();
         self.load_frost();
         // icons were cut for the old scale
         self.icons.clear();
@@ -901,6 +925,9 @@ impl Dock {
     }
 
     fn refresh(&mut self, initial: bool) {
+        if self.dragging {
+            return; // never snap dragged pinned icons back to cfg.pinned order mid-drag
+        }
         self.drawn.clear();
         let wins = self.shell.app_windows();
         let old_order: Vec<String> = self.items.iter().map(|i| i.key.clone()).collect();
@@ -1053,7 +1080,9 @@ impl Dock {
             next[pinned_n].sep_before = true;
         }
         let first_tail = next[..tail].iter().position(|i| i.batteries || i.stack).unwrap_or(tail);
-        next[first_tail].sep_before = true;
+        if first_tail > 0 {
+            next[first_tail].sep_before = true;
+        }
 
         for it in &mut next {
             it.leaving = false;
@@ -1076,7 +1105,14 @@ impl Dock {
         self.items = next;
 
         let sig: String = self.items.iter().map(|i| {
-            format!("{}{}{}{}|", i.key, if i.running() { "*" } else { "" }, if i.leaving { "-" } else { "" }, if i.launching { "^" } else { "" })
+            format!(
+                "{}:{}{}{}{}|",
+                i.key,
+                (i.wide * 100.0).round() as u32,
+                if i.running() { "*" } else { "" },
+                if i.leaving { "-" } else { "" },
+                if i.launching { "^" } else { "" }
+            )
         }).collect();
         if sig != self.sig {
             self.sig = sig;
@@ -1100,7 +1136,7 @@ impl Dock {
         let next = if b >= self.cfg.icon_size { f64::MAX } else { b.floor() };
         if next != self.fit_b {
             self.fit_b = next;
-            if !self.cfg.auto_hide {
+            if self.cfg.dock_enabled && !self.cfg.auto_hide {
                 self.reserve(); // the plate got shorter or taller
             }
             for it in &mut self.items {
@@ -1168,7 +1204,9 @@ impl Dock {
                 let at = seen.at(a);
                 let mut fresh = self.toasts.iter().filter(|t| t.1 > at && eq_ic(&t.0, a)).count() as u32;
                 if front && fresh > 0 {
-                    seen.mark(a);
+                    if self.display.primary {
+                        seen.mark(a);
+                    }
                     fresh = 0;
                 }
                 n = n.max(fresh);
@@ -1270,6 +1308,14 @@ impl Dock {
         }
     }
 
+    fn cancel_capture(&mut self) {
+        if self.pressed.take().is_some() || self.dragging {
+            self.dragging = false;
+            self.drag_out = false;
+            self.wake();
+        }
+    }
+
     fn on_up(&mut self) -> Option<Act> {
         unsafe {
             let _ = ReleaseCapture();
@@ -1328,7 +1374,12 @@ impl Dock {
             return Some(Act::Minimize { fg, wins: it.wins.iter().map(|w| w.hwnd).collect() });
         }
         let minimized: Vec<HWND> = it.wins.iter().map(|w| w.hwnd).filter(|&h| unsafe { IsIconic(h) }.as_bool()).collect();
-        let front = minimized.first().copied().unwrap_or(it.wins[0].hwnd);
+        if minimized.is_empty() {
+            // Already open in the background: just bring it forward without a Genie un-minimize animation.
+            shell::activate(it.wins[0].hwnd);
+            return None;
+        }
+        let front = minimized[0];
         Some(Act::Restore { front, minimized })
     }
 
@@ -1566,12 +1617,18 @@ impl Dock {
     fn backdrop_tick(&mut self) {
         let (frames, layout) = std::mem::take(&mut self.bd_due);
         self.bd_last = self.clock.elapsed().as_secs_f64();
-        let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) else { return };
+        let Some(b) = self.backdrop.as_mut() else { return };
+        // Always release the pending flags even when live_glass is off so toggling it back on never deadlocks.
         if frames {
             b.handled(false);
         }
         if layout {
             b.handled(true);
+        }
+        if !self.cfg.live_glass {
+            return;
+        }
+        if layout {
             unsafe { SetTimer(self.hwnd, TIMER_BACKDROP_RECHECK, 400, None) };
         }
         let ch = !self.hidden && b.update(b.region());
@@ -1613,7 +1670,11 @@ impl Dock {
         let Some(i) = self.item_at(x as f64 / self.dpi - self.win_x()) else { return };
         let it = &mut self.items[i];
         if it.trash {
-            crate::dropfiles::recycle(files);
+            let owned = files.to_vec();
+            std::thread::spawn(move || {
+                crate::dropfiles::recycle(&owned);
+                shell_tiles_stale();
+            });
             return;
         }
         if it.stack || it.batteries {
@@ -1626,6 +1687,8 @@ impl Dock {
         crate::dropfiles::open_with(target.as_deref(), aumid.as_deref(), files);
         if !it.running() {
             it.launching = true;
+            it.launch_started = Instant::now();
+            it.wins_at_launch = 0;
         }
     }
 
@@ -1740,12 +1803,14 @@ impl Dock {
         }
 
         let kh = self.cfg.ease(dt, 13.0, self.cfg.hide_speed);
+        let near = hovering || self.dragging || self.pressed.is_some() || self.at_bottom_edge() || crate::fan::is_open();
+        let delay = self.cfg.hide_delay_ms / 1000.0;
         if self.cfg.auto_hide {
-            if hovering || self.dragging || self.pressed.is_some() || self.at_bottom_edge() || crate::fan::is_open() {
+            if near {
                 self.last_near = now;
             }
-            // linger a moment after the pointer leaves, like macOS
-            let show = now < self.peek_until || now_secs(now, self.last_near) < self.cfg.hide_delay_ms / 1000.0;
+            // Keep visible while near the edge/dock (even when delay == 0 ms) or during the linger window.
+            let show = near || now < self.peek_until || (delay > 0.0 && now_secs(now, self.last_near) < delay);
             self.hide = approach(self.hide, if show { 0.0 } else { 1.0 }, kh);
         } else {
             self.hide = approach(self.hide, 0.0, kh);
@@ -1859,7 +1924,11 @@ impl Dock {
         self.render(plate_top, plate_bottom);
 
         // nothing moving and the pointer is away: stop ticking until something wakes us
-        let hide_target = if self.cfg.auto_hide && now >= self.peek_until && now_secs(now, self.last_near) >= 0.35 { 1.0 } else { 0.0 };
+        let hide_target = if self.cfg.auto_hide && !near && now >= self.peek_until && now_secs(now, self.last_near) >= delay {
+            1.0
+        } else {
+            0.0
+        };
         if settled && self.hide == hide_target && !hovering && self.items.iter().all(|i| !i.leaving) {
             self.awake = false; // sleep in GetMessage until the pointer, a timer or a launch wakes us
         }
@@ -2061,8 +2130,12 @@ impl Dock {
             }
             let d = dpi as f32;
             let gkey = [
-                (pl * d * 16.0) as u32, ((pt + slide as f32) * d * 16.0) as u32, (pwid * d * 16.0) as u32, (phgt * d * 16.0) as u32,
-                ((win_x * dpi * 16.0) as u32) ^ ((win_y * dpi * 16.0) as u32).rotate_left(16), (self.backdrop_gen as u32) ^ (glass_id as u32),
+                (pl * d * 16.0).round() as i32 as u32,
+                ((pt + slide as f32) * d * 16.0).round() as i32 as u32,
+                (pwid * d * 16.0).round() as i32 as u32,
+                (phgt * d * 16.0).round() as i32 as u32,
+                ((win_x * dpi * 16.0).round() as i32 as u32) ^ ((win_y * dpi * 16.0).round() as i32 as u32).rotate_left(16),
+                (self.backdrop_gen as u32) ^ (glass_id as u32),
             ];
             if !fresh_used(&self.glass_layer, &gkey) || self.glass_layer.is_none() {
                 self.glass_layer = self.behind.as_ref().map(|c| &c.3).and_then(|g| {
@@ -2286,6 +2359,7 @@ impl Dock {
             DockEv::Wake => self.wake(),
             DockEv::Down => self.on_down(),
             DockEv::Up => return self.on_up(),
+            DockEv::CancelCapture => self.cancel_capture(),
             DockEv::RightUp => return self.context_menu(),
             DockEv::Refresh => {
                 let dark = crate::sysctl::system_dark();
@@ -2294,13 +2368,13 @@ impl Dock {
                     self.drawn.clear();
                     self.wake();
                 }
-                if self.display.primary && self.cfg.hide_taskbar {
+                if self.display.primary && self.cfg.dock_enabled && self.cfg.hide_taskbar {
                     taskbar::keep_hidden();
                 }
                 if !self.hidden {
                     crate::ensure_no_activate(self.hwnd);
                     self.refresh(false);
-                    // safety net for window changes no event told us about
+                    // safety net for window changes no event told us about (also checks for stuck capture workers)
                     ev(self.hwnd, DockEv::BackdropRecheck);
                 }
             }
@@ -2400,7 +2474,7 @@ impl Dock {
                 self.apply_display();
             }
             DockEv::AppBar(ABN_POSCHANGED, _) => {
-                if !self.cfg.auto_hide {
+                if self.cfg.dock_enabled && !self.cfg.auto_hide {
                     self.reserve();
                 }
             }
@@ -2440,7 +2514,10 @@ fn shell_tiles(configured: Option<String>, px: u32, max_age: Duration, seen: u64
     let lock = || TILES.lock().unwrap_or_else(|e| e.into_inner());
     {
         let mut t = lock();
-        let key = (configured.clone(), px);
+        // On mixed-DPI multi-monitor setups, always fetch at the maximum px seen across monitors
+        // so primary and secondary docks don't invalidate each other every 700 ms.
+        let best_px = t.key.as_ref().map_or(px, |(_, old_px)| (*old_px).max(px));
+        let key = (configured.clone(), best_px);
         let stale = t.key.as_ref() != Some(&key) || t.done.is_none_or(|d| d.elapsed() >= max_age);
         if stale && !t.busy {
             t.busy = true;
@@ -2454,11 +2531,11 @@ fn shell_tiles(configured: Option<String>, px: u32, max_age: Duration, seen: u64
                 t.last = Some(l);
             }
             std::thread::spawn(move || {
-                let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
-                let trash_icon = shell::icon(TRASH, px);
+                let com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).is_ok() };
+                let trash_icon = shell::icon(TRASH, best_px);
                 publish(|l| l.trash_icon = trash_icon);
                 let downloads = configured.filter(|d| std::path::Path::new(d).is_dir()).or_else(downloads_dir);
-                let downloads_icon = downloads.as_deref().and_then(|d| shell::icon(d, px));
+                let downloads_icon = downloads.as_deref().and_then(|d| shell::icon(d, best_px));
                 publish(|l| {
                     l.downloads = downloads;
                     l.downloads_icon = downloads_icon;
@@ -2466,6 +2543,10 @@ fn shell_tiles(configured: Option<String>, px: u32, max_age: Duration, seen: u64
                 let mut t = TILES.lock().unwrap_or_else(|e| e.into_inner());
                 t.busy = false;
                 t.done = Some(Instant::now());
+                drop(t);
+                if com {
+                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                }
             });
         }
     }

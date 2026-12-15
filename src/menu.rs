@@ -95,7 +95,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
     let mut rc = windows::Win32::Foundation::RECT::default();
     let _ = GetClientRect(h, &mut rc);
-    let inside = x >= 0 && y >= 0 && x < rc.right && y < rc.bottom;
+    let margin_px = with(|st| (MARGIN * st.dpi).round() as i32).unwrap_or(0);
+    // Exclude the transparent drop-shadow margin so clicking outside the visible menu panel dismisses it.
+    let inside = x >= margin_px && y >= margin_px && x < rc.right - margin_px && y < rc.bottom - margin_px;
     let content_w = |st: &State| rc.right as f64 / st.dpi - 2.0 * (MARGIN + PAD);
     match msg {
         WM_MOUSEMOVE => {
@@ -219,15 +221,15 @@ fn track(owner: HWND, entries: &[Entry], at: Anchor, dpi: f64, from_bar: bool) -
     let (pw, ph) = (content_w + 2.0 * (PAD + MARGIN), y + 2.0 * (PAD + MARGIN));
     let (wpx, hpx) = ((pw * dpi).ceil() as i32, (ph * dpi).ceil() as i32);
 
-    // place it, kept on the monitor's work area
+    // place it, kept on the monitor's work area (pick monitor from anchor point, not top-left corner)
     let m = (MARGIN * dpi).round() as i32;
-    let (mut x, mut yy) = match at {
-        Anchor::Point(x, y) => (x - m, y - m),
-        Anchor::Above(cx, bottom) => (cx - wpx / 2, bottom - hpx + m),
-        Anchor::Below(left, top) => (left - m, top - m),
+    let (mut x, mut yy, anchor_pt) = match at {
+        Anchor::Point(x, y) => (x - m, y - m, POINT { x, y }),
+        Anchor::Above(cx, bottom) => (cx - wpx / 2, bottom - hpx + m, POINT { x: cx, y: bottom }),
+        Anchor::Below(left, top) => (left - m, top - m, POINT { x: left, y: top }),
     };
     unsafe {
-        let mon = MonitorFromPoint(POINT { x: x + m, y: yy + m }, MONITOR_DEFAULTTONEAREST);
+        let mon = MonitorFromPoint(anchor_pt, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if GetMonitorInfoW(mon, &mut mi).as_bool() {
             let r = mi.rcMonitor;
@@ -311,8 +313,8 @@ fn track(owner: HWND, entries: &[Entry], at: Anchor, dpi: f64, from_bar: bool) -
         }
         STATE.with(|s| *s.borrow_mut() = None);
         let _ = ReleaseCapture();
-        // Destroying an active unowned popup lets Windows select an unrelated app.
-        if from_bar && GetForegroundWindow() == hwnd && IsWindow(previous).as_bool() {
+        // Destroying an active unowned popup lets Windows select an unrelated app: restore previous focus.
+        if GetForegroundWindow() == hwnd && IsWindow(previous).as_bool() {
             let _ = SetForegroundWindow(previous);
         }
         let _ = DestroyWindow(hwnd);

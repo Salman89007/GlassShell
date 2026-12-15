@@ -6,20 +6,21 @@
 //!   and registers GlassShell in Windows Installed Apps (`HKCU\...\Uninstall\GlassShell`).
 //! - `--uninstall` always restores the Windows taskbar, work area, and stock minimize animation first.
 
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
-    CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY_CURRENT_USER,
     KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellLinkW, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
-    SIGDN_FILESYSPATH,
+    FOLDERID_Desktop, FileOpenDialog, IFileOpenDialog, IShellLinkW, SHGetKnownFolderPath,
+    ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KNOWN_FOLDER_FLAG, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
@@ -165,20 +166,25 @@ pub fn run_uninstall() {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, UNINSTALL_KEY);
     }
 
-    // Schedule delayed removal of installed binary after this process exits.
-    if let Some(d) = dir {
-        let exe = d.join("GlassShell.exe");
-        let cmd = format!(
-            "ping 127.0.0.1 -n 3 > nul & del /f /q \"{}\" & rmdir \"{}\"",
-            exe.display(),
-            d.display()
-        );
-        let _ = std::process::Command::new("cmd.exe").args(["/C", &cmd]).spawn();
-    }
-
     let done = wide("GlassShell has been uninstalled and your Windows taskbar has been restored.");
     unsafe {
         MessageBoxW(HWND::default(), PCWSTR(done.as_ptr()), w!("GlassShell Uninstalled"), MB_OK | MB_ICONINFORMATION);
+    }
+
+    // Schedule silent delayed removal AFTER the confirmation dialog closes so the process actually exits first.
+    // Pass paths through environment variables to avoid cmd.exe quoting/metacharacter issues.
+    if let Some(d) = dir {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let exe = d.join("GlassShell.exe");
+        let _ = std::process::Command::new("cmd.exe")
+            .args([
+                "/C",
+                "ping 127.0.0.1 -n 3 > nul & del /f /q \"%GS_DEL_EXE%\" & rmdir \"%GS_DEL_DIR%\"",
+            ])
+            .env("GS_DEL_EXE", &exe)
+            .env("GS_DEL_DIR", &d)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
     }
 }
 
@@ -215,6 +221,13 @@ fn start_menu_shortcut() -> Option<PathBuf> {
 }
 
 fn desktop_shortcut() -> Option<PathBuf> {
+    if let Ok(raw) = unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KNOWN_FOLDER_FLAG(0), None) } {
+        let path = unsafe { raw.to_string().ok().map(PathBuf::from) };
+        unsafe { CoTaskMemFree(Some(raw.0 as *const _)) };
+        if let Some(p) = path {
+            return Some(p.join("GlassShell.lnk"));
+        }
+    }
     let profile = std::env::var("USERPROFILE").ok()?;
     Some(PathBuf::from(profile).join("Desktop").join("GlassShell.lnk"))
 }

@@ -4,7 +4,7 @@
 //! anti-aliased by 4x MSAA, whose resolve gives premultiplied coverage directly (the mesh is opaque).
 //! The window has no redirection bitmap: DWM composes our swap chain straight from the GPU.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use tiny_skia::Pixmap;
 use windows::core::{s, w, Interface, PCSTR};
@@ -101,7 +101,7 @@ pub struct Gpu {
     blend: ID3D11BlendState,
     size: (u32, u32),
     msaa: Option<(ID3D11Texture2D, ID3D11RenderTargetView)>,
-    tex: Vec<(usize, ID3D11ShaderResourceView)>, // keyed by the snapshot's address, newest last
+    tex: Vec<(Weak<Pixmap>, ID3D11ShaderResourceView)>, // Weak prevents pointer-ABA reuse collisions
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<Vec<u8>> {
@@ -242,8 +242,9 @@ impl Gpu {
     /// Upload the snapshot unless it is the one already on the GPU. Mipmapped, so the shrink into the icon
     /// stays smooth instead of shimmering.
     fn texture(&mut self, img: &Arc<Pixmap>) -> windows::core::Result<ID3D11ShaderResourceView> {
-        let key = Arc::as_ptr(img) as usize;
-        if let Some((_, srv)) = self.tex.iter().find(|(k, _)| *k == key) {
+        self.tex.retain(|(w, _)| w.strong_count() > 0);
+        let ptr = Arc::as_ptr(img);
+        if let Some((_, srv)) = self.tex.iter().find(|(w, _)| w.as_ptr() == ptr) {
             return Ok(srv.clone());
         }
         unsafe {
@@ -264,7 +265,7 @@ impl Gpu {
             self.dev.CreateShaderResourceView(&t, None, Some(&mut srv))?;
             let srv = srv.unwrap();
             self.ctx.GenerateMips(&srv);
-            self.tex.push((key, srv.clone()));
+            self.tex.push((Arc::downgrade(img), srv.clone()));
             if self.tex.len() > 8 {
                 self.tex.remove(0);
             }

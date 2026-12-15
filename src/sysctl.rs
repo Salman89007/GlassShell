@@ -194,13 +194,12 @@ pub const POWER_MODES: [(&str, GUID); 3] = [
 ];
 
 type GetOverlay = unsafe extern "system" fn(*mut GUID) -> u32;
-type SetOverlay = unsafe extern "system" fn(*const GUID) -> u32;
+type SetOverlay = unsafe extern "system" fn(GUID) -> u32;
 
 fn powrprof(name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> {
-    unsafe {
-        let lib = LoadLibraryW(w!("powrprof.dll")).ok()?;
-        GetProcAddress(lib, PCSTR(name.as_ptr()))
-    }
+    static LIB: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
+    let ptr = (*LIB.get_or_init(|| unsafe { LoadLibraryW(w!("powrprof.dll")).ok().map(|h| h.0 as isize) }))?;
+    unsafe { GetProcAddress(windows::Win32::Foundation::HMODULE(ptr as *mut _), PCSTR(name.as_ptr())) }
 }
 
 fn overlay(name: &[u8]) -> Option<usize> {
@@ -225,11 +224,10 @@ pub fn power_saver() -> bool {
 
 pub fn set_power_mode(i: usize) {
     let Some(f) = powrprof(b"PowerSetActiveOverlayScheme\0") else { return };
-    // the GUID goes by value; on x64 a 16-byte struct is passed by pointer, same as *const GUID
     let f: SetOverlay = unsafe { std::mem::transmute(f) };
     let g = POWER_MODES[i.min(2)].1;
     unsafe {
-        f(&g);
+        f(g);
     }
 }
 

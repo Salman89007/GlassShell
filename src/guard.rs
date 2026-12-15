@@ -3,20 +3,31 @@
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
 };
-use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
+use windows::Win32::System::Threading::{
+    OpenProcess, TerminateProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, PostMessageW, SystemParametersInfoW, SPIF_SENDCHANGE, SPI_GETWORKAREA,
-    SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_APP,
+    FindWindowW, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW, SystemParametersInfoW,
+    SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_APP,
 };
+
+static WATCHDOG_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn watchdog_active() -> bool {
+    WATCHDOG_ACTIVE.load(Ordering::Relaxed)
+}
 
 /// Sent to the running dock window to bring up GlassShell Control Center.
 pub const WM_GLASSSHELL_OPEN_UI: u32 = WM_APP + 50;
@@ -70,11 +81,16 @@ pub fn start_watchdog() {
     });
     let _ = std::fs::write(state_path(&cfg_dir), state.to_string());
 
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        WATCHDOG_ACTIVE.store(false, Ordering::Relaxed);
+        return;
+    };
     let pid = std::process::id();
-    let _ = std::process::Command::new(exe)
+    let ok = std::process::Command::new(exe)
         .args(["--guard", &pid.to_string(), &cfg_dir])
-        .spawn();
+        .spawn()
+        .is_ok();
+    WATCHDOG_ACTIVE.store(ok, Ordering::Relaxed);
 }
 
 /// Record that GlassShell exited cleanly (normal Quit or kill switch), so `--guard` does not double-restore.
@@ -128,20 +144,32 @@ pub fn run_guard(parent_pid: u32, cfg_dir: &str) {
     }
 }
 
-/// Restore taskbar, stock minimize animation, and saved work area (if present).
-/// Never fails even when config dir is missing.
+/// Restore taskbar, stock minimize animation, and saved work area (if present and still valid for
+/// the current primary monitor resolution). Used by `--restore`, `--guard`, and the panic hook.
 pub fn restore_desktop(cfg_dir: Option<&str>) {
     crate::taskbar::restore(true);
     crate::genie::restore_system_animation();
     if let Some(dir) = cfg_dir {
         if let Some(wa) = read_saved_work_area(dir) {
-            set_work_area(wa);
+            let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+            if sw > 0 && sh > 0 && wa[0] >= 0 && wa[1] >= 0 && wa[2] <= sw && wa[3] <= sh {
+                set_work_area(wa);
+            }
         }
     }
 }
 
+/// Clean-shutdown desktop restoration: avoids clobbering native Windows taskbar auto-hide unless
+/// `force_taskbar` is requested (kill switch / explicit restore) and avoids overwriting a possibly
+/// resolution-changed work area since `Dock::shutdown` already cleanly unregistered its AppBars.
+pub fn restore_desktop_clean(force_taskbar: bool) {
+    crate::taskbar::restore(force_taskbar);
+    crate::genie::restore_system_animation();
+}
+
 /// CLI `--restore` entry point: cleanly asks any running GlassShell instance to quit, waits briefly,
-/// and unconditionally restores the Windows taskbar, work area, and stock minimize animation.
+/// forcefully terminates a hung instance if needed, and unconditionally restores the Windows taskbar,
+/// work area, and stock minimize animation.
 pub fn run_restore() {
     let cfg_dir = crate::config::dir();
     if let Some(hwnd) = find_running_dock() {
@@ -153,6 +181,20 @@ pub fn run_restore() {
             if find_running_dock().is_none() {
                 break;
             }
+        }
+        // If still alive (hung UI thread), terminate so it cannot re-hide the taskbar.
+        if let Some(still) = find_running_dock() {
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(still, Some(&mut pid));
+                if pid != 0 && pid != std::process::id() {
+                    if let Ok(proc_h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                        let _ = TerminateProcess(proc_h, 1);
+                        let _ = CloseHandle(proc_h);
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
         }
     }
     restore_desktop(Some(&cfg_dir));

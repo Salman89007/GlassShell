@@ -188,6 +188,9 @@ fn spawn_worker(notify: isize, pending: Arc<AtomicBool>, shared: Arc<Shared>) ->
                     }
                 };
                 shared.busy_since.store(0, Ordering::Relaxed);
+                if unsafe { c.dev.GetDeviceRemovedReason().is_err() } {
+                    break; // D3D11 device lost: exit so Backdrop::send() respawns on a fresh device
+                }
                 if changed {
                     if let Ok(mut o) = shared.out.lock() {
                         *o = Some(c.strips());
@@ -288,10 +291,18 @@ impl Captures {
     }
 
     fn start(&self, h: isize) -> Option<Cap> {
+        // Windows 10 has no borderless capture (IsBorderRequired is Windows 11 / 20348+): every captured window
+        // would get a yellow frame. Skip live capture before creating any WinRT/GPU resources.
+        if NO_BORDERLESS.load(Ordering::Relaxed) {
+            return None;
+        }
         unsafe {
             let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ok()?;
             let item: GraphicsCaptureItem = interop.CreateForWindow(HWND(h as *mut _)).ok()?;
             let size = item.Size().ok()?;
+            if size.Width <= 0 || size.Height <= 0 {
+                return None;
+            }
             let fmt = DirectXPixelFormat::B8G8R8A8UIntNormalized;
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&self.rt, fmt, 2, size).ok()?;
             let latest = Arc::new(Sendable(Mutex::new(Latest::default())));
@@ -306,7 +317,7 @@ impl Captures {
                 src.GetDesc(&mut desc);
                 let (w, h) = ((size.Width.max(1) as u32).min(desc.Width), (size.Height.max(1) as u32).min(desc.Height));
                 {
-                    let mut l = l2.get().lock().unwrap();
+                    let mut l = l2.get().lock().unwrap_or_else(|e| e.into_inner());
                     if l.tex.is_none() || (l.w, l.h) != (w, h) {
                         let d = D3D11_TEXTURE2D_DESC {
                             Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -323,26 +334,32 @@ impl Captures {
                     l.fresh = true;
                 }
                 drop(frame);
-                if size.Width as u32 != desc.Width || size.Height as u32 != desc.Height {
-                    pool.Recreate(rt.get(), DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+                let safe_size = windows::Graphics::SizeInt32 { Width: size.Width.max(1), Height: size.Height.max(1) };
+                if safe_size.Width as u32 != desc.Width || safe_size.Height as u32 != desc.Height {
+                    pool.Recreate(rt.get(), DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, safe_size)?;
                 }
                 if !pending.swap(true, Ordering::AcqRel) {
                     let _ = PostMessageW(HWND(notify as *mut _), WM_BACKDROP, WPARAM(0), LPARAM(0));
                 }
                 Ok(())
             });
-            // Windows 10 has no borderless capture (IsBorderRequired is Windows 11 / 20348+): every captured window
-            // would get a yellow frame. Skip live capture there; the dock keeps its wallpaper glass.
-            if NO_BORDERLESS.load(Ordering::Relaxed) {
+            let Ok(session) = pool.CreateCaptureSession(&item) else {
+                let _ = pool.Close();
                 return None;
-            }
-            let session = pool.CreateCaptureSession(&item).ok()?;
+            };
             if session.SetIsBorderRequired(false).is_err() {
                 NO_BORDERLESS.store(true, Ordering::Relaxed);
+                let _ = session.Close();
+                let _ = pool.Close();
                 return None;
             }
             let _ = session.SetIsCursorCaptureEnabled(false);
-            let token = pool.FrameArrived(&handler).ok()?.Value;
+            let Ok(token_obj) = pool.FrameArrived(&handler) else {
+                let _ = session.Close();
+                let _ = pool.Close();
+                return None;
+            };
+            let token = token_obj.Value;
             // from here on a Cap exists, so every way out stops the capture on the closer thread
             let cap = Cap { live: Some(Sendable((session, pool, token))), latest, rect: RECT::default(), crop: None, closer: self.closer.clone() };
             cap.live.as_ref()?.0 .0.StartCapture().ok()?;
@@ -351,7 +368,7 @@ impl Captures {
     }
 
     /// Copy `r` (texture pixels) of `tex` to the CPU.
-    fn read(&mut self, tex: &ID3D11Texture2D, r: RECT) -> Option<Pixmap> {
+    fn read(&mut self, tex: &ID3D11Texture2D, r: RECT, opaque_window: bool) -> Option<Pixmap> {
         let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
         let mut pm = Pixmap::new(w, h)?;
         unsafe {
@@ -381,10 +398,22 @@ impl Captures {
                 any_colour |= s.iter().any(|&b| b != 0);
             }
             self.ctx.Unmap(st, 0);
-            if !any_alpha && any_colour {
-                // some windows hand over no alpha at all: they are opaque. All zero is a fully clear
-                // window (an invisible overlay), not a black one: it stays see-through.
+            if !any_alpha && (any_colour || opaque_window) {
+                // Opaque Win32/GDI windows (including pure-black ones) leave alpha at 0.
                 dst.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+            } else if any_alpha {
+                // Mixed GDI/DWM windows can have RGB>0 with A=0 (opaque GDI regions) or un-premultiplied RGB>A:
+                // normalize so tiny-skia SourceOver never produces additive whiteout or u8 wraparound.
+                for p in dst.chunks_exact_mut(4) {
+                    if p[3] == 0 && (p[0] | p[1] | p[2]) != 0 {
+                        p[3] = 255;
+                    } else if p[3] < 255 {
+                        let a = p[3];
+                        if p[0] > a { p[0] = a; }
+                        if p[1] > a { p[1] = a; }
+                        if p[2] > a { p[2] = a; }
+                    }
+                }
             }
         }
         Some(pm)
@@ -412,7 +441,7 @@ impl Captures {
         for (h, rect) in &list {
             let Some(cap) = self.caps.get(h) else { continue };
             let latest = cap.latest.clone();
-            let mut l = latest.get().lock().unwrap();
+            let mut l = latest.get().lock().unwrap_or_else(|e| e.into_inner());
             let Some(tex) = l.tex.clone() else { continue };
             if !(l.fresh || region_moved || cap.rect != *rect || cap.crop.is_none()) {
                 continue;
@@ -421,6 +450,7 @@ impl Captures {
             let (tw, th) = (l.w as i32, l.h as i32);
             drop(l);
             let cr = *rect;
+            let opaque_window = unsafe { (GetWindowLongW(HWND(*h as *mut _), GWL_EXSTYLE) as u32) & WS_EX_LAYERED.0 == 0 };
             // the frame covers the window's visible frame bounds
             let crop = intersect(&cr, &region).and_then(|vis| {
                 let t = RECT {
@@ -428,10 +458,10 @@ impl Captures {
                     right: (vis.right - cr.left).clamp(0, tw), bottom: (vis.bottom - cr.top).clamp(0, th),
                 };
                 (t.right > t.left && t.bottom > t.top).then_some(())?;
-                let pm = self.read(&tex, t)?;
+                let pm = self.read(&tex, t, opaque_window)?;
                 Some((RECT { left: cr.left + t.left, top: cr.top + t.top, right: cr.left + t.right, bottom: cr.top + t.bottom }, Arc::new(pm)))
             });
-            let cap = self.caps.get_mut(h).unwrap();
+            let Some(cap) = self.caps.get_mut(h) else { continue };
             let same = match (&cap.crop, &crop) {
                 (Some((ra, a)), Some((rb, b))) => ra == rb && a.data() == b.data(),
                 (None, None) => true,
@@ -460,6 +490,19 @@ pub struct Backdrop {
     restarts: u32,
     strips: Vec<Strip>,
     region: RECT,
+    hooks: Vec<HWINEVENTHOOK>,
+}
+
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        for h in self.hooks.drain(..) {
+            if !h.0.is_null() {
+                unsafe {
+                    let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(h);
+                }
+            }
+        }
+    }
 }
 
 impl Backdrop {
@@ -472,15 +515,19 @@ impl Backdrop {
             let pending = Arc::new(AtomicBool::new(false));
             let shared = Arc::new(Shared::default());
             let jobs = Some(spawn_worker(notify, pending.clone(), shared.clone())?);
+            let mut hooks = Vec::new();
             // The primary window broadcasts layout changes; capture frame notifications stay per dock.
             if primary {
                 NOTIFY.set(notify);
                 // window opened, closed, moved, raised, minimized or restored
                 for (a, b) in [(0x0003u32, 0x0003u32), (0x0016, 0x0017), (0x8001, 0x8003), (0x800B, 0x800B)] {
-                    SetWinEventHook(a, b, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                    let h = SetWinEventHook(a, b, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                    if !h.0.is_null() {
+                        hooks.push(h);
+                    }
                 }
             }
-            Some(Backdrop { notify, pending, shared, jobs, restarts: 0, strips: Vec::new(), region: RECT::default() })
+            Some(Backdrop { notify, pending, shared, jobs, restarts: 0, strips: Vec::new(), region: RECT::default(), hooks })
         }
     }
 
@@ -495,6 +542,8 @@ impl Backdrop {
 
     /// Stop every capture (dock hidden, or no glass wanted).
     pub fn clear(&mut self) {
+        LAYOUT_PENDING.set(false);
+        self.pending.store(false, Ordering::Release);
         self.strips.clear();
         self.region = RECT::default(); // start again on the next render
         self.send(Job::Clear);

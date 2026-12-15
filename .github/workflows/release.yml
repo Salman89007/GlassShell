@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          if (-not $tag -or $tag -eq "glassshell-v2") { $tag = "glassshell-v0.3.0" }
+          if (-not $tag -or $tag -eq "glassshell-v2") { $tag = "glassshell-v0.4.0" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target\release\GlassShell.exe dist\GlassShell.exe
           Copy-Item LICENSE dist\LICENSE

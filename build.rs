@@ -16,11 +16,18 @@ fn main() {
     if env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;
     }
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let (machine, reloc_type): (u16, u16) = match arch.as_str() {
+        "x86_64" => (0x8664, 3),  // IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB
+        "aarch64" => (0xAA64, 2), // IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB
+        "x86" => (0x014C, 7),     // IMAGE_FILE_MACHINE_I386, IMAGE_REL_I386_DIR32NB
+        _ => return,
+    };
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let (icon_bmp, icon_group) = build_glass_icon_resources();
     let ver = version_info(&version);
     let manifest = manifest_xml(&version);
-    let obj = rsrc_object(&icon_bmp, &icon_group, &ver, manifest.as_bytes());
+    let obj = rsrc_object(&icon_bmp, &icon_group, &ver, manifest.as_bytes(), machine, reloc_type);
     let target = env::var("TARGET").unwrap_or_default();
     let ext = if target.ends_with("msvc") { "obj" } else { "o" };
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("glassshell-rsrc.{ext}"));
@@ -216,7 +223,7 @@ fn version_info(version: &str) -> Vec<u8> {
 
 /// A COFF object with one `.rsrc` section holding RT_ICON 1, RT_GROUP_ICON 1, RT_VERSION 1,
 /// and RT_MANIFEST 1 (language 1033). Each data entry gets an ADDR32NB relocation.
-fn rsrc_object(icon_bmp: &[u8], icon_group: &[u8], version: &[u8], manifest: &[u8]) -> Vec<u8> {
+fn rsrc_object(icon_bmp: &[u8], icon_group: &[u8], version: &[u8], manifest: &[u8], machine: u16, reloc_type: u16) -> Vec<u8> {
     fn table(n: u16) -> Vec<u8> {
         let mut t = vec![0; 16];
         t[14..16].copy_from_slice(&n.to_le_bytes());
@@ -276,7 +283,7 @@ fn rsrc_object(icon_bmp: &[u8], icon_group: &[u8], version: &[u8], manifest: &[u
     let reloc_at = raw_at + s.len();
     let sym_at = reloc_at + relocs.len() * 10;
     let mut o = Vec::new();
-    o.extend(0x8664u16.to_le_bytes()); // x86-64
+    o.extend(machine.to_le_bytes());
     o.extend(1u16.to_le_bytes()); // one section
     o.extend(0u32.to_le_bytes()); // timestamp 0: reproducible builds
     o.extend((sym_at as u32).to_le_bytes());
@@ -295,7 +302,7 @@ fn rsrc_object(icon_bmp: &[u8], icon_group: &[u8], version: &[u8], manifest: &[u
     for r in relocs {
         o.extend(r.to_le_bytes());
         o.extend(0u32.to_le_bytes()); // symbol 0: the section
-        o.extend(3u16.to_le_bytes()); // IMAGE_REL_AMD64_ADDR32NB
+        o.extend(reloc_type.to_le_bytes()); // ADDR32NB / DIR32NB
     }
     o.extend(b".rsrc\0\0\0");
     o.extend([0; 4]);

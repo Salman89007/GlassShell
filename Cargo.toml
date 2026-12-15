@@ -1,6 +1,6 @@
 [package]
 name = "glassshell"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "GlassShell - Liquid Glass desktop shell for Windows 11 (forked from MacDock)"
 license = "MIT"

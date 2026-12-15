@@ -332,19 +332,17 @@ impl Shell {
                     r.1 = Some(from_wide(&ab));
                 }
                 let _ = CloseHandle(h);
+                self.procs.insert(pid, r.clone());
             }
         }
-        self.procs.insert(pid, r.clone());
         r
     }
 
     /// Top-level windows that would get a taskbar button, in z-order (front first).
     pub fn app_windows(&mut self) -> Vec<AppWindow> {
-        if self.procs.len() > 400 {
-            self.procs.clear();
-        }
         let now = std::time::Instant::now();
         let mut seen: Vec<isize> = Vec::new();
+        let mut seen_pids: Vec<u32> = Vec::new();
         let mut all: Vec<HWND> = Vec::new();
         unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> windows::Win32::Foundation::BOOL {
             (*(l.0 as *mut Vec<HWND>)).push(h);
@@ -388,6 +386,7 @@ impl Shell {
                     continue;
                 }
                 let (mut exe, paumid) = self.process_info(pid);
+                seen_pids.push(pid);
                 let frame = class == "ApplicationFrameWindow";
                 let (waumid, window_relaunch) = self.identity(h, now);
                 seen.push(h.0 as isize);
@@ -408,6 +407,7 @@ impl Shell {
                     let _ = EnumChildWindows(h, Some(child), LPARAM(&mut inner as *mut _ as isize));
                     if inner.1 != 0 {
                         let ip = self.process_info(inner.1);
+                        seen_pids.push(inner.1);
                         exe = ip.0;
                         aumid = aumid.or(ip.1);
                     }
@@ -420,6 +420,7 @@ impl Shell {
             }
         }
         self.idents.retain(|k, _| seen.contains(k));
+        self.procs.retain(|p, _| seen_pids.contains(p));
         out
     }
 
@@ -464,7 +465,7 @@ pub fn friendly_name(exe: Option<&str>, aumid: Option<&str>, fallback: &str) -> 
 pub fn launch(target: &str) {
     unsafe {
         let open = wide("open");
-        if target.len() > 6 && eq_ic(&target[..6], "shell:") {
+        if target.get(..6).is_some_and(|p| eq_ic(p, "shell:")) {
             let (exe, arg) = (wide("explorer.exe"), wide(target));
             ShellExecuteW(HWND::default(), PCWSTR(open.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR(arg.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
         } else {
